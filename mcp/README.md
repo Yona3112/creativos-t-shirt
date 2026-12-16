@@ -55,11 +55,13 @@ PORT=8787 MCP_TOKEN="cgs_mcp_tu_token_aqui" npm run mcp:http
 
 ## 🛠️ Herramientas Disponibles para los Agentes
 
-1. **`get_inventory`**: Existencias reales por marca, color, talla y SKU (incluye negativos bajo pedido y prendas ya estampadas).
-2. **`list_designs`**: Catálogo activo de diseños (`D-001`, campaña, ubicación).
-3. **`adjust_stock`**: Registra lotes de ingreso (`ING-XXXX`) o ajustes/mermas sincronizados.
-4. **`list_orders`**: Consulta pedidos con folio (`#00011001`), cliente, saldo por cobrar (COD), transportista y guía.
-5. **`create_order`**: Registra ventas nuevas con folio consecutivo y descuento automático en inventario.
-6. **`update_order_status`**: Cambia estados (`borrador`, `en_produccion`, `enviado`, `entregado`, `cancelado`) y asigna número de guía.
-7. **`generate_shipping_label`**: Genera el código nativo **ZPL II** (Zebra/Munbyn) y **TSPL** (Xprinter/TSC) 4×6" de la guía de envío.
-8. **`update_prices`**: Actualiza precios base de camisa lisa, personalizada DTF y envío.
+1. **`get_inventory`**: Existencias reales por marca, color, talla y SKU (incluye negativos bajo pedido, prendas ya estampadas y resumen de otros productos).
+2. **`list_products`**: Inventario general de **Otros Productos** (gorras, tazas, termos, sudaderas, regalos) separados de las camisetas 3D.
+3. **`adjust_product_stock`**: Ajusta existencias de un producto general por ID, SKU o nombre.
+4. **`list_designs`**: Catálogo activo de diseños (`D-001`, campaña, ubicación).
+5. **`adjust_stock`**: Registra lotes de ingreso (`ING-XXXX`) o ajustes/mermas sincronizados de camisetas lisas.
+6. **`list_orders`**: Consulta pedidos con folio (`#00011001`), cliente, saldo por cobrar (COD), transportista y guía.
+7. **`create_order`**: Registra ventas nuevas con folio consecutivo y descuento automático en inventario.
+8. **`update_order_status`**: Cambia estados (`borrador`, `en_produccion`, `enviado`, `entregado`, `cancelado`) y asigna número de guía.
+9. **`generate_shipping_label`**: Genera el código nativo **ZPL II** (Zebra/Munbyn) y **TSPL** (Xprinter/TSC) 4×6" de la guía de envío.
+10. **`update_prices`**: Actualiza precios base de camisa lisa, personalizada DTF y envío.

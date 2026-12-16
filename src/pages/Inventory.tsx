@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState, useStock } from '../lib/store';
-import { activeBrands, brandColors, lowColorStockList, negativeStockList, normalPrice, parseVKey, skuOf, vkey } from '../lib/inventory';
+import { activeBrands, activeProducts, brandColors, lowColorStockList, negativeStockList, normalPrice, parseVKey, skuOf, vkey } from '../lib/inventory';
 import { printDailyComparisonReport, printInventoryReport, printStockEntryReport } from '../lib/printReports';
 import {
   addBrand,
@@ -25,6 +25,7 @@ import { dayKey, fmtDateTime, startOfDayTs } from '../lib/time';
 import { Confirm, Empty, Modal, Stepper, toast } from '../components/ui';
 import { ColorSwatchPicker } from '../components/Shirt';
 import { NewColorModal } from '../components/NewColorModal';
+import { GeneralProductsPanel } from '../components/GeneralProductsPanel';
 import { BASE_COLORS, QUICK_PALETTE } from '../lib/seed';
 import type { Brand, Color, ReadyMadeShirt, StockEntry } from '../lib/types';
 
@@ -36,7 +37,7 @@ export default function Inventory() {
   const brands = activeBrands(state);
   const lowThreshold = Math.max(1, settings.lowStock || 10);
 
-  const [view, setView] = useState<'matriz' | 'ingresos' | 'tarjetas' | 'estampadas'>('matriz');
+  const [view, setView] = useState<'matriz' | 'ingresos' | 'tarjetas' | 'estampadas' | 'productos'>('matriz');
   const [ingresoTab, setIngresoTab] = useState<'nuevo' | 'cuadre' | 'historial'>('nuevo');
   const [entryDay, setEntryDay] = useState(() => dayKey());
   const [entryNote, setEntryNote] = useState('');
@@ -187,6 +188,11 @@ export default function Inventory() {
 
   const readyMadeList = (state.readyMadeStock || []).filter((r) => !r.deleted && r.qty > 0);
   const readyMadeCount = readyMadeList.reduce((sum, r) => sum + r.qty, 0);
+  const productsList = useMemo(() => activeProducts(state), [state]);
+  const productsTotalUnits = useMemo(
+    () => productsList.reduce((sum, p) => sum + Math.max(0, p.stock), 0),
+    [productsList]
+  );
 
   const openEditColorModal = (c: Color) => {
     setEditingColor(c);
@@ -422,7 +428,7 @@ export default function Inventory() {
     <div className="space-y-4">
       <div className="card space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="grid flex-1 grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <div className="grid flex-1 grid-cols-2 gap-1.5 sm:grid-cols-5">
             <button
               className={`chip ${view === 'matriz' ? 'chip-on' : 'chip-off'}`}
               onClick={() => setView('matriz')}
@@ -447,9 +453,15 @@ export default function Inventory() {
             >
               Estampadas ({readyMadeCount})
             </button>
+            <button
+              className={`chip ${view === 'productos' ? 'chip-on' : 'chip-off'}`}
+              onClick={() => setView('productos')}
+            >
+              🎁 Productos ({productsList.length})
+            </button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {totalNeededUnits > 0 && view !== 'estampadas' && (
+            {totalNeededUnits > 0 && view !== 'estampadas' && view !== 'productos' && (
               <button
                 type="button"
                 onClick={() => {
@@ -465,7 +477,9 @@ export default function Inventory() {
             <div className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white">
               {view === 'estampadas'
                 ? `Estampadas: ${readyMadeCount} uds`
-                : `Stock disp.: ${totalUnits} uds`}
+                : view === 'productos'
+                  ? `Productos: ${productsTotalUnits} uds`
+                  : `Stock disp.: ${totalUnits} uds`}
             </div>
           </div>
         </div>
@@ -485,65 +499,73 @@ export default function Inventory() {
             >
               🖨️ Imprimir
             </button>
-            <button
-              type="button"
-              className="btn-primary px-3 py-1.5 text-xs"
-              onClick={() => {
-                setNewColorBrandId(brandFilter !== 'all' ? brandFilter : brands[0]?.id);
-                setShowNewColor(true);
-              }}
-            >
-              + Color
-            </button>
-            <button
-              type="button"
-              className="btn-ghost px-3 py-1.5 text-xs"
-              onClick={() => setShowNewBrand(true)}
-            >
-              + Marca
-            </button>
-            <button
-              type="button"
-              className="btn-ghost px-3 py-1.5 text-xs text-slate-600"
-              onClick={() => {
-                const res = purgeGarbageData();
-                const total =
-                  res.removedBrands +
-                  res.removedColors +
-                  res.removedDesigns +
-                  res.compactedMovements;
-                if (total > 0) {
-                  toast(`Se optimizaron ${total} registros`, 'ok');
-                } else {
-                  toast('Inventario optimizado', 'ok');
-                }
-              }}
-            >
-              Optimizar
-            </button>
-            {selectedBrandObj && (
-              <button
-                type="button"
-                className="btn-ghost px-3 py-1.5 text-xs"
-                onClick={() => openEditBrandModal(selectedBrandObj)}
-              >
-                Editar {selectedBrandObj.name}
-              </button>
-            )}
-            {view === 'estampadas' && (
-              <button
-                type="button"
-                className="btn-amber px-3 py-1.5 text-xs"
-                onClick={openNewReadyModal}
-              >
-                + Estampada
-              </button>
+            {view !== 'productos' ? (
+              <>
+                <button
+                  type="button"
+                  className="btn-primary px-3 py-1.5 text-xs"
+                  onClick={() => {
+                    setNewColorBrandId(brandFilter !== 'all' ? brandFilter : brands[0]?.id);
+                    setShowNewColor(true);
+                  }}
+                >
+                  + Color
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost px-3 py-1.5 text-xs"
+                  onClick={() => setShowNewBrand(true)}
+                >
+                  + Marca
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost px-3 py-1.5 text-xs text-slate-600"
+                  onClick={() => {
+                    const res = purgeGarbageData();
+                    const total =
+                      res.removedBrands +
+                      res.removedColors +
+                      res.removedDesigns +
+                      res.compactedMovements;
+                    if (total > 0) {
+                      toast(`Se optimizaron ${total} registros`, 'ok');
+                    } else {
+                      toast('Inventario optimizado', 'ok');
+                    }
+                  }}
+                >
+                  Optimizar
+                </button>
+                {selectedBrandObj && (
+                  <button
+                    type="button"
+                    className="btn-ghost px-3 py-1.5 text-xs"
+                    onClick={() => openEditBrandModal(selectedBrandObj)}
+                  >
+                    Editar {selectedBrandObj.name}
+                  </button>
+                )}
+                {view === 'estampadas' && (
+                  <button
+                    type="button"
+                    className="btn-amber px-3 py-1.5 text-xs"
+                    onClick={openNewReadyModal}
+                  >
+                    + Estampada
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="text-xs font-medium text-slate-500">
+                Inventario independiente de gorras, tazas, termos y regalos · No se mezcla con el Catálogo 3D salvo que actives «En #tienda».
+              </span>
             )}
           </div>
         </div>
 
         {/* Alerta de Camisas Facturadas por Pedido (En Negativo / Pendientes de Ingresar) */}
-        {negativeVariants.length > 0 && (
+        {view !== 'productos' && negativeVariants.length > 0 && (
           <div className="rounded-2xl border border-rose-200 bg-rose-50/80 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -615,7 +637,7 @@ export default function Inventory() {
         )}
 
         {/* Alerta compacta de Colores por Agotarse (1 a 10 uds) */}
-        {lowColors.length > 0 && (
+        {view !== 'productos' && lowColors.length > 0 && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-2.5">
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-amber-900">
@@ -653,59 +675,63 @@ export default function Inventory() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-          <input
-            className="input"
-            placeholder="Buscar color o SKU..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+        {view !== 'productos' && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+            <input
+              className="input"
+              placeholder="Buscar color o SKU..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
 
-          <select
-            className="input px-2"
-            value={brandFilter}
-            onChange={(e) => setBrandFilter(e.target.value)}
-            aria-label="Filtrar por marca"
-          >
-            <option value="all">Todas las marcas</option>
-            {brands.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+            <select
+              className="input px-2"
+              value={brandFilter}
+              onChange={(e) => setBrandFilter(e.target.value)}
+              aria-label="Filtrar por marca"
+            >
+              <option value="all">Todas las marcas</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="input px-2"
-            value={colorFilter}
-            onChange={(e) => setColorFilter(e.target.value)}
-            aria-label="Filtrar por color"
-          >
-            <option value="all">Todos los colores</option>
-            {colorNames.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
+            <select
+              className="input px-2"
+              value={colorFilter}
+              onChange={(e) => setColorFilter(e.target.value)}
+              aria-label="Filtrar por color"
+            >
+              <option value="all">Todos los colores</option>
+              {colorNames.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="input px-2"
-            value={sizeFilter}
-            onChange={(e) => setSizeFilter(e.target.value)}
-            aria-label="Filtrar por talla"
-          >
-            <option value="all">Todas las tallas</option>
-            {settings.sizes.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-        </div>
+            <select
+              className="input px-2"
+              value={sizeFilter}
+              onChange={(e) => setSizeFilter(e.target.value)}
+              aria-label="Filtrar por talla"
+            >
+              <option value="all">Todas las tallas</option>
+              {settings.sizes.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
-      {view === 'ingresos' ? (
+      {view === 'productos' ? (
+        <GeneralProductsPanel />
+      ) : view === 'ingresos' ? (
         <div className="space-y-4">
           {/* Sub-barra de Ingresos y Cuadre */}
           <div className="card space-y-3">

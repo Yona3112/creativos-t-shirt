@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CartLine, Customer, Order, Section } from '../lib/types';
 import { getState, notifyPhotos, useAppState, useStock } from '../lib/store';
-import { activeBrands, brandColors, repriceCart, vkey } from '../lib/inventory';
+import { activeBrands, activeProducts, brandColors, repriceCart, vkey } from '../lib/inventory';
 import { money } from '../lib/money';
 import { uid, folioLabel } from '../lib/ids';
 import { compressImage, applyBackgroundRemoval, removeBackgroundWithAI, upscaleImageTo4K, isJpgFile } from '../lib/image';
 import { savePhoto } from '../lib/db';
 import { fetchSharedPhoto } from '../lib/sync';
 import { addressOneLine, createOrder, deleteColor, quickCustomer, reconcileBackorderStock, saveCustomer, updateColor } from '../lib/actions';
-import { ColorDot, Modal, MoneyInput, PhotoViewer, Stepper, toast } from '../components/ui';
+import { ColorDot, Modal, MoneyInput, PhotoViewer, Stepper, toast, usePhoto } from '../components/ui';
 import { InteractiveShirt3D, type DecalPlacement } from '../components/Shirt';
 import { NewColorModal } from '../components/NewColorModal';
+import { GeneralProductPickerModal } from '../components/GeneralProductPickerModal';
 import { WorkshopPdfModal } from '../components/WorkshopPdfModal';
 import { printDailyOrdersReport } from '../lib/printReports';
 import { printShippingLabels } from '../lib/labelPrinter';
@@ -423,6 +424,31 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
   );
   const [justAddedLine, setJustAddedLine] = useState<boolean>(() => draft.lines.length > 0);
   const [pdfModalOrder, setPdfModalOrder] = useState<Order | null>(null);
+  const [showProductPicker, setShowProductPicker] = useState(false);
+  const addedProductInModalRef = useRef(false);
+  const generalProductsCount = useMemo(() => activeProducts(state).length, [state]);
+
+  const handleAddGeneralProductLine = (line: CartLine) => {
+    addedProductInModalRef.current = true;
+    setDraft((d) => {
+      const next = [...d.lines];
+      const idx = next.findIndex(
+        (l) =>
+          Boolean(l.isGeneralProduct || l.productId) &&
+          l.productId === line.productId &&
+          !l.manualPrice &&
+          l.unitPrice === line.unitPrice
+      );
+      if (idx >= 0) {
+        next[idx] = { ...next[idx], qty: next[idx].qty + line.qty };
+      } else {
+        next.push(line);
+      }
+      return { ...d, lines: next };
+    });
+    setJustAddedLine(true);
+    setMaxStepReached(3);
+  };
 
   const scrollPosTop = useCallback(() => {
     try {
@@ -534,6 +560,45 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
         let firstDesignCode: string | null = webOrder.designCode || null;
 
         for (const it of rawItems) {
+          if (it.isGeneralProduct || it.productId) {
+            const matchedProd = (state.products || []).find(
+              (p) =>
+                !p.deleted &&
+                ((it.productId && p.id === it.productId) ||
+                  (it.designCode && p.code.toLowerCase() === it.designCode.toLowerCase()) ||
+                  (it.colorName && p.name.toLowerCase() === it.colorName.toLowerCase()))
+            );
+            const prodPhotoId = matchedProd?.photoId || it.photoId || null;
+            const prodPhoto = prodPhotoId
+              ? await fetchSharedPhoto(prodPhotoId)
+              : it.designThumb || null;
+            importedLines.push({
+              id: uid(),
+              brandId: '__prod__',
+              colorId: matchedProd?.id || it.productId || it.colorId || uid(),
+              size: it.size || matchedProd?.variant || 'ÚNICA',
+              qty: Math.max(1, it.qty || 1),
+              unitPrice: it.unitPrice || matchedProd?.price || 0,
+              manualPrice: false,
+              designId: null,
+              designName: matchedProd?.name || it.designName || it.colorName || 'Producto',
+              designCode: matchedProd?.code || it.designCode || 'PRD',
+              photoId: prodPhotoId,
+              photo: prodPhoto,
+              rawPhoto: prodPhoto,
+              placement: null,
+              workType: 'Productos / Tienda',
+              isGeneralProduct: true,
+              productId: matchedProd?.id || it.productId || null,
+              productName: matchedProd?.name || it.colorName || it.designName || 'Producto',
+              productCategory: matchedProd?.category || it.productCategory || it.brandName || 'Otros',
+              productCode: matchedProd?.code || it.designCode || 'PRD',
+              productVariant: it.size || matchedProd?.variant || 'ÚNICA',
+              unitCost: matchedProd?.cost ?? 0
+            });
+            continue;
+          }
+
           const matchedB =
             state.brands.find((b) => !b.deleted && b.id === it.brandId) ||
             state.brands.find((b) => !b.deleted && b.name.toLowerCase() === (it.brandName || '').toLowerCase()) ||
@@ -696,6 +761,38 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
         const repeatLines: CartLine[] = [];
         let firstPhoto: string | null = null;
         for (const it of src.items) {
+          if (it.isGeneralProduct || it.productId) {
+            const matchedProd = (state.products || []).find(
+              (p) => !p.deleted && (p.id === it.productId || p.id === it.colorId)
+            );
+            const pid = matchedProd?.photoId || it.photoId || null;
+            const loaded = pid ? await fetchSharedPhoto(pid) : null;
+            repeatLines.push({
+              id: uid(),
+              brandId: '__prod__',
+              colorId: matchedProd?.id || it.productId || it.colorId,
+              size: it.size || matchedProd?.variant || 'ÚNICA',
+              qty: Math.max(1, it.qty || 1),
+              unitPrice: it.unitPrice,
+              manualPrice: it.manualPrice,
+              designId: null,
+              designName: matchedProd?.name || it.designName || it.colorName,
+              designCode: matchedProd?.code || it.designCode || it.sku,
+              photoId: pid,
+              photo: loaded,
+              rawPhoto: loaded,
+              placement: null,
+              workType: 'Productos / Tienda',
+              isGeneralProduct: true,
+              productId: matchedProd?.id || it.productId || it.colorId,
+              productName: matchedProd?.name || it.colorName || it.designName || 'Producto',
+              productCategory: matchedProd?.category || it.productCategory || it.brandName || 'Otros',
+              productCode: matchedProd?.code || it.designCode || it.sku,
+              productVariant: it.size || matchedProd?.variant || 'ÚNICA',
+              unitCost: it.unitCost ?? matchedProd?.cost ?? 0
+            });
+            continue;
+          }
           const matchedCat = (state.catalogDesigns || []).find(
             (d) =>
               !d.deleted &&
@@ -866,7 +963,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
   }, [custMode, customer, qc.name, qc.phone, existingPhone]);
 
   const confirm = async (status: 'en_produccion' | 'borrador') => {
-    if (!lines.length) return toast('Agrega al menos una camisa', 'error');
+    if (!lines.length) return toast('Agrega al menos una prenda o producto', 'error');
     if (status !== 'borrador' && !customerCheck.ok) {
       setWizardStep(3);
       setMaxStepReached(3);
@@ -909,24 +1006,26 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
     const linesWithPhotos: CartLine[] = [];
     for (const l of lines) {
       let lPhotoId = l.photoId || null;
-      if (l.photo && (!lPhotoId || lPhotoId.startsWith('photo_'))) {
+      if (l.photo && !l.isGeneralProduct && (!lPhotoId || lPhotoId.startsWith('photo_'))) {
         if (!lPhotoId) lPhotoId = uid();
         await savePhoto(lPhotoId, l.photo, 0);
       }
       linesWithPhotos.push({
         ...l,
-        photoId: lPhotoId || (l.photo ? mainPhotoId : null)
+        photoId: lPhotoId || (!l.isGeneralProduct && l.photo ? mainPhotoId : null)
       });
     }
     notifyPhotos();
 
+    const onlyGeneralProducts = linesWithPhotos.every((l) => Boolean(l.isGeneralProduct || l.productId));
+    const shirtLines = linesWithPhotos.filter((l) => !l.isGeneralProduct && !l.productId);
     const orderDesignNames = Array.from(
-      new Set(linesWithPhotos.map((l) => l.designName?.trim()).filter((x): x is string => Boolean(x)))
+      new Set(shirtLines.map((l) => l.designName?.trim()).filter((x): x is string => Boolean(x)))
     );
     const designSummary =
       orderDesignNames.length > 0
         ? `[DISEÑOS: ${orderDesignNames.join(' + ')}]`
-        : draft.photo
+        : !onlyGeneralProducts && draft.photo
         ? `[DISEÑO: ${draft.designName || 'Personalizado'}]`
         : '';
     const finalNotes = [designSummary, draft.notes.trim()].filter(Boolean).join(' · ');
@@ -940,14 +1039,14 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       deposit: paymentMode === 'pending' ? 0 : draft.deposit || 0,
       paymentPending: paymentMode === 'pending',
       paymentMethod: draft.paymentMethod,
-      workType: draft.workType,
+      workType: onlyGeneralProducts ? 'Productos / Tienda' : draft.workType,
       notes: finalNotes,
-      photoId: linesWithPhotos.find((l) => l.photoId)?.photoId || mainPhotoId,
+      photoId: shirtLines.find((l) => l.photoId)?.photoId || linesWithPhotos.find((l) => l.photoId)?.photoId || mainPhotoId,
       status,
-      designId: linesWithPhotos.find((l) => l.designId)?.designId || draft.designId || null,
-      designName: orderDesignNames.length > 0 ? orderDesignNames.join(' + ') : draft.designName || null,
-      designCode: draft.designCode || null,
-      placement: linesWithPhotos.find((l) => l.placement)?.placement || draft.placement || 'back'
+      designId: shirtLines.find((l) => l.designId)?.designId || (onlyGeneralProducts ? null : draft.designId || null),
+      designName: orderDesignNames.length > 0 ? orderDesignNames.join(' + ') : onlyGeneralProducts ? null : draft.designName || null,
+      designCode: onlyGeneralProducts ? null : draft.designCode || null,
+      placement: shirtLines.find((l) => l.placement)?.placement || (onlyGeneralProducts ? null : draft.placement || 'back')
     });
     const keep = { paymentMethod: draft.paymentMethod };
     setDraft({ ...emptyDraft(), ...keep });
@@ -1045,21 +1144,39 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
 
       {/* Barra de progreso única e instrucción clara del paso actual */}
       <div className="rounded-[22px] border border-slate-200/80 bg-white px-4 py-3.5 shadow-sm">
-        <div className="mb-2.5 flex items-center justify-between gap-2">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
             Paso {wizardStep + 1} de {POS_WIZARD_LAST + 1}
           </span>
-          {cartQty > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => goToWizardStep(3)}
-              className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm hover:bg-slate-800"
-              title="Ir al resumen y cobro"
+              onClick={() => {
+                addedProductInModalRef.current = false;
+                setShowProductPicker(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-50 px-2.5 py-0.5 text-[11px] font-bold text-slate-800 shadow-sm transition hover:bg-slate-100"
+              title="Agregar gorras, tazas, termos u otros productos a este pedido"
             >
-              <span>🛒 {cartQty}</span>
-              <span>· {money(subtotal)}</span>
+              <span>+ 🎁 Otros Productos</span>
+              {generalProductsCount > 0 && (
+                <span className="rounded-full bg-slate-200 px-1.5 text-[10px] text-slate-700">
+                  {generalProductsCount}
+                </span>
+              )}
             </button>
-          )}
+            {cartQty > 0 && (
+              <button
+                type="button"
+                onClick={() => goToWizardStep(3)}
+                className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm hover:bg-slate-800"
+                title="Ir al resumen y cobro"
+              >
+                <span>🛒 {cartQty}</span>
+                <span>· {money(subtotal)}</span>
+              </button>
+            )}
+          </div>
         </div>
         <h2 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
           {POS_WIZARD_STEPS[wizardStep].title}
@@ -1476,13 +1593,25 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => handleAddAnotherShirt(true)}
-            className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
-          >
-            + Agregar otra prenda
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                addedProductInModalRef.current = false;
+                setShowProductPicker(true);
+              }}
+              className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
+            >
+              + 🎁 Otros Productos
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAddAnotherShirt(true)}
+              className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
+            >
+              + Agregar otra prenda
+            </button>
+          </div>
         </div>
 
         {lines.length === 0 ? (
@@ -1490,6 +1619,84 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
         ) : (
           <ul className="space-y-2.5">
             {lines.map((l) => {
+              const isGenProd = Boolean(l.isGeneralProduct || l.productId);
+              if (isGenProd) {
+                const prod = (state.products || []).find((p) => p.id === l.productId);
+                const prodStock = prod ? prod.stock : 0;
+                const prodName = l.productName || prod?.name || l.designName || 'Producto';
+                const prodCat = l.productCategory || prod?.category || 'Otros';
+                const prodCode = l.productCode || prod?.code || l.designCode || '';
+                const prodVar = l.productVariant || l.size || prod?.variant || '';
+
+                return (
+                  <li key={l.id} className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+                    <div className="flex items-start gap-2.5">
+                      <CartProductThumb
+                        photoId={l.photoId || prod?.photoId || null}
+                        fallbackPhoto={l.photo || null}
+                        name={prodName}
+                        onView={(src) => setViewer(src)}
+                      />
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            🎁 {prodCat}
+                          </span>
+                          <span className="truncate font-extrabold text-slate-900">
+                            {prodName}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                          {prodCode && <span className="font-mono font-semibold text-slate-600">{prodCode}</span>}
+                          {prodVar && prodVar !== 'ÚNICA' && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.2 text-[10px] font-bold text-slate-700">
+                              {prodVar}
+                            </span>
+                          )}
+                        </div>
+                        {prod && prodStock < l.qty && (
+                          <div className="mt-0.5 text-[11px] font-semibold text-amber-600">
+                            Stock actual: {prodStock} · Quedará en {prodStock - l.qty}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        className="btn-icon h-9 w-9 text-base text-rose-500 hover:bg-rose-50 rounded-xl"
+                        onClick={() => removeLine(l.id)}
+                        aria-label="Quitar producto"
+                        title="Quitar producto"
+                      >
+                        🗑
+                      </button>
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+                      <Stepper size="sm" value={l.qty} min={1} onCommit={(n) => updateLine(l.id, { qty: n })} ariaLabel="Cantidad" />
+                      <div className="flex min-w-[130px] flex-1 items-center gap-1">
+                        <MoneyInput
+                          className="flex-1"
+                          ariaLabel="Precio del producto"
+                          value={l.unitPrice}
+                          onChange={(cents) => cents !== null && updateLine(l.id, { unitPrice: cents, manualPrice: true })}
+                        />
+                        {l.manualPrice && prod && (
+                          <button
+                            className="btn-icon h-10 w-9 text-base text-slate-500"
+                            onClick={() => updateLine(l.id, { unitPrice: prod.price, manualPrice: false })}
+                            title="Restaurar precio del producto"
+                          >
+                            ↺
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-right text-sm font-extrabold text-slate-900">{money(l.qty * l.unitPrice)}</div>
+                    </div>
+                  </li>
+                );
+              }
+
               const b = state.brands.find((x) => x.id === l.brandId);
               const c = state.colors.find((x) => x.id === l.colorId);
               const st = stock.get(vkey(l.brandId, l.colorId, l.size)) || 0;
@@ -2149,6 +2356,52 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
           </div>
         )}
       </Modal>
+
+      <GeneralProductPickerModal
+        open={showProductPicker}
+        onClose={() => {
+          setShowProductPicker(false);
+          if (addedProductInModalRef.current) {
+            addedProductInModalRef.current = false;
+            setWizardStep(3);
+            setMaxStepReached(3);
+            scrollPosTop();
+          }
+        }}
+        onAddLine={handleAddGeneralProductLine}
+      />
+    </div>
+  );
+}
+
+function CartProductThumb({
+  photoId,
+  fallbackPhoto,
+  name,
+  onView
+}: {
+  photoId: string | null;
+  fallbackPhoto: string | null;
+  name: string;
+  onView: (src: string) => void;
+}) {
+  const stored = usePhoto(photoId);
+  const src = stored || fallbackPhoto;
+  if (src) {
+    return (
+      <button
+        type="button"
+        onClick={() => onView(src)}
+        title="Ver foto del producto"
+        className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-sm"
+      >
+        <img src={src} alt={name} className="h-full w-full object-cover" />
+      </button>
+    );
+  }
+  return (
+    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-xl shadow-sm">
+      🎁
     </div>
   );
 }

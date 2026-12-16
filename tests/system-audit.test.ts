@@ -3,24 +3,32 @@ import assert from 'node:assert/strict';
 
 import {
   addCatalogDesign,
+  addGeneralProduct,
+  adjustGeneralProductStock,
   createOrder,
   createStockCount,
   createStockEntry,
+  deleteGeneralProduct,
   deleteOrder,
   markPaid,
   orderStockReturnCount,
   purgeGarbageData,
   reconcileBackorderStock,
+  sellGeneralProductQuick,
   sellReadyMadeShirt,
   setOrderStatus,
   setStockAbsolute,
+  updateGeneralProduct,
   updateOrderDetails,
   voidStockEntry
 } from '../src/lib/actions';
 import {
+  activeProducts,
   computeStock,
   lowColorStockList,
+  lowProductStockList,
   negativeStockList,
+  repriceCart,
   vkey
 } from '../src/lib/inventory';
 import { compactMovements, mergeStates, normalize } from '../src/lib/merge';
@@ -944,5 +952,193 @@ test('26. Motor de impresión y PDF 4x6: buildLabel genera PDF 1.4 válido y det
   // En entorno Node/PC sin User-Agent móvil no debe activar Web Share de escritorio
   assert.equal(isMobileTouchDevice(), false);
 });
+
+test('27. Otros Productos integrados: inventario separado de camisetas 3D, pedido combinado, privacidad en #tienda, sync y MCP 2.0', () => {
+  // 1) Preparar stock de camisa lisa + crear dos productos generales (uno privado POS, otro público #tienda)
+  setStockAbsolute(KEY_M, 10);
+
+  const cap = addGeneralProduct({
+    code: 'GOR-01',
+    name: 'Gorra Trucker Ranchera',
+    category: 'Gorras',
+    variant: 'Negra',
+    price: 25000,
+    cost: 11000,
+    stock: 8,
+    minStock: 3,
+    showInCatalog: false
+  });
+  const mug = addGeneralProduct({
+    code: 'TAZ-11',
+    name: 'Taza Sublimada 11oz',
+    category: 'Tazas y Termos',
+    price: 18000,
+    cost: 6500,
+    stock: 2,
+    minStock: 5,
+    showInCatalog: true,
+    photoId: 'photo_mug_01'
+  });
+
+  assert.equal(activeProducts(getState()).length, 2);
+  assert.equal(lowProductStockList(getState()).length, 1); // Taza con stock 2 <= minStock 5
+
+  // 2) buildPublicCatalog solo expone productos con showInCatalog=true y NUNCA filtra el costo interno
+  const pub1 = buildPublicCatalog(getState());
+  assert.equal(pub1.products?.length, 1);
+  assert.equal(pub1.products?.[0].id, mug.id);
+  assert.equal('cost' in (pub1.products?.[0] as unknown as Record<string, unknown>), false);
+  // Las marcas del catálogo 3D NO se contaminan con Otros Productos
+  assert.equal(pub1.brandName, getState().brands.find((b) => !b.deleted)?.name);
+
+  // 3) repriceCart respeta precio del producto general sin sobreescribirlo con tarifa de camisas
+  const capLine: CartLine = {
+    id: 'line-cap',
+    brandId: '__prod__',
+    colorId: cap.id,
+    size: 'Negra',
+    qty: 2,
+    unitPrice: cap.price,
+    manualPrice: false,
+    designId: null,
+    designName: cap.name,
+    designCode: cap.code,
+    photoId: null,
+    photo: null,
+    rawPhoto: null,
+    placement: null,
+    workType: 'Productos / Tienda',
+    isGeneralProduct: true,
+    productId: cap.id,
+    productName: cap.name,
+    productCategory: cap.category,
+    productCode: cap.code,
+    productVariant: cap.variant,
+    unitCost: cap.cost
+  };
+  const shirtLine = makeCartLine({ qty: 1 });
+  const repriced = repriceCart([shirtLine, capLine], getState());
+  assert.equal(repriced[1].unitPrice, 25000);
+
+  // 4) Pedido combinado (1 camisa M + 2 gorras): descuenta camisa en movements y gorra en state.products sin mezclar
+  const movsBefore = getState().movements.length;
+  const combo = createOrder({
+    lines: [shirtLine, capLine],
+    customer: null,
+    addressId: null,
+    walkIn: { name: 'Cliente Combo', phone: '99881122', address: 'Tienda' },
+    shipping: 0,
+    deposit: 85000,
+    paymentMethod: 'Efectivo',
+    workType: 'DTF Espalda',
+    notes: 'Pedido mixto',
+    photoId: null,
+    status: 'en_produccion'
+  });
+
+  // Solo 1 nuevo movimiento de camisa (la gorra NO escribe en movements de camisas)
+  assert.equal(getState().movements.length, movsBefore + 1);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 9);
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 6);
+
+  // 5) Editar cantidad en el pedido combinado (subir gorras de 2 -> 4) reconcilia stock de producto a 4
+  const editedItems = combo.items.map((it) =>
+    it.productId === cap.id ? { ...it, qty: 4 } : it
+  );
+  updateOrderDetails(combo.id, { items: editedItems });
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 4);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 9);
+
+  // 6) Pasar a borrador devuelve tanto la camisa (9->10) como las 4 gorras (4->8), y reactivar vuelve a descontar
+  assert.equal(setOrderStatus(combo.id, 'borrador'), null);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 10);
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 8);
+
+  assert.equal(setOrderStatus(combo.id, 'en_produccion'), null);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 9);
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 4);
+
+  // 7) Eliminar pedido activo devuelve todo intacto; cancelar con returnAsReadyMade devuelve gorras a products (nunca a readyMadeStock)
+  deleteOrder(combo.id);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 10);
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 8);
+
+  const combo2 = createOrder({
+    lines: [shirtLine, capLine],
+    customer: null,
+    addressId: null,
+    walkIn: { name: 'Cliente Devolución', phone: '99881122', address: 'Tienda' },
+    shipping: 0,
+    deposit: 85000,
+    paymentMethod: 'Efectivo',
+    workType: 'DTF Espalda',
+    notes: 'Mixto devolución',
+    photoId: null,
+    status: 'en_produccion'
+  });
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 6);
+  assert.equal(setOrderStatus(combo2.id, 'cancelado', { returnAsReadyMade: true }), null);
+  // La gorra regresó a state.products (6 -> 8), y SOLO la camisa (1 ud) fue a readyMadeStock
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 8);
+  assert.equal((getState().readyMadeStock || []).filter((r) => !r.deleted).length, 1);
+
+  // 8) Venta rápida desde pestaña Productos + ajuste directo + update + merge multi-dispositivo
+  const movsBeforeQuick = getState().movements.length;
+  const quick = sellGeneralProductQuick({
+    productId: cap.id,
+    qty: 3,
+    customerName: 'Consumidor Final',
+    paymentMethod: 'Efectivo'
+  });
+  assert.ok(quick);
+  assert.equal(quick!.workType, 'Productos / Tienda');
+  assert.equal(getState().movements.length, movsBeforeQuick); // Cero movimientos de camisas
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 5);
+
+  adjustGeneralProductStock(cap.id, 5); // 5 -> 10
+  updateGeneralProduct(cap.id, { showInCatalog: true });
+  assert.equal(getState().products?.find((p) => p.id === cap.id)?.stock, 10);
+  assert.equal(buildPublicCatalog(getState()).products?.length, 2);
+
+  // Merge multi-dispositivo conserva productos actualizados
+  const copyA = structuredClone(getState());
+  const copyB = structuredClone(getState());
+  copyB.products = (copyB.products || []).map((p) =>
+    p.id === cap.id ? { ...p, stock: 14, updatedAt: p.updatedAt + 5000 } : p
+  );
+  const merged = mergeStates(copyA, copyB);
+  assert.equal(merged.products?.find((p) => p.id === cap.id)?.stock, 14);
+
+  // 9) MCP 2.0: get_inventory, list_products, adjust_product_stock y cancelación de pedido de producto
+  const mcpState = structuredClone(getState());
+  const invRes = executeToolOnState(mcpState, 'get_inventory', {});
+  assert.equal(invRes.result.otrosProductos.length, 2);
+
+  const listRes = executeToolOnState(mcpState, 'list_products', { category: 'Gorras' });
+  assert.equal(listRes.result.totalProductos, 1);
+  assert.equal(listRes.result.productos[0].sku, 'GOR-01');
+
+  const adjProdRes = executeToolOnState(mcpState, 'adjust_product_stock', {
+    productIdOrCode: 'GOR-01',
+    deltaQty: 4
+  });
+  assert.equal(adjProdRes.mutated, true);
+  assert.equal(adjProdRes.result.existenciaActual, 14);
+
+  // Cancelar la venta rápida de 3 gorras vía MCP devuelve +3 a state.products (14 -> 17) sin tocar movements
+  const mcpMovsBefore = mcpState.movements.length;
+  executeToolOnState(mcpState, 'update_order_status', {
+    orderIdOrFolio: String(quick!.folio),
+    newStatus: 'cancelado'
+  });
+  assert.equal(mcpState.movements.length, mcpMovsBefore);
+  assert.equal(mcpState.products.find((p: { id: string }) => p.id === cap.id).stock, 17);
+
+  // Eliminar producto (soft-delete) lo oculta de activeProducts y del catálogo público
+  deleteGeneralProduct(mug.id);
+  assert.equal(activeProducts(getState()).length, 1);
+  assert.equal(buildPublicCatalog(getState()).products?.length, 1);
+});
+
 
 

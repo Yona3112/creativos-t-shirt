@@ -328,6 +328,7 @@ async function saveRemoteState(state) {
     ...(Array.isArray(state.catalogDesigns) ? { catalogDesigns: state.catalogDesigns } : {}),
     ...(Array.isArray(state.readyMadeStock) ? { readyMadeStock: state.readyMadeStock } : {}),
     ...(Array.isArray(state.stockEntries) ? { stockEntries: state.stockEntries } : {}),
+    ...(Array.isArray(state.products) ? { products: state.products } : {}),
     _by: 'mcp-agent-server',
     _at: Date.now()
   };
@@ -345,7 +346,7 @@ export const TOOLS = [
   {
     name: 'get_inventory',
     description:
-      'Consulta en tiempo real el inventario de camisas (calculado desde movimientos reales del POS), incluyendo bajo pedido en negativo y prendas ya estampadas.',
+      'Consulta en tiempo real el inventario de camisas (calculado desde movimientos reales del POS), incluyendo bajo pedido en negativo, prendas ya estampadas y resumen de otros productos.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -354,6 +355,32 @@ export const TOOLS = [
         size: { type: 'string', description: 'Filtrar por talla (opcional, ej: S, M, L, XL, 2XL)' },
         onlyAvailable: { type: 'boolean', description: 'Si es true, devuelve solo variantes con stock > 0' }
       }
+    }
+  },
+  {
+    name: 'list_products',
+    description:
+      'Lista los Otros Productos del inventario general (gorras, tazas, termos, sudaderas, regalos) separados de las camisetas 3D.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', description: 'Filtrar por categoría (ej: Gorras, Tazas y Termos, Regalos)' },
+        query: { type: 'string', description: 'Buscar por nombre, código SKU o variante' },
+        onlyInStock: { type: 'boolean', description: 'Si es true, devuelve solo productos con stock > 0' }
+      }
+    }
+  },
+  {
+    name: 'adjust_product_stock',
+    description:
+      'Ajusta el inventario de un producto general (gorra, taza, termo, regalo) sumando o restando existencias por ID, código SKU o nombre.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        productIdOrCode: { type: 'string', description: 'ID, código SKU (ej: GOR-01) o nombre del producto' },
+        deltaQty: { type: 'number', description: 'Cantidad entera a sumar (positivo) o restar (negativo)' }
+      },
+      required: ['productIdOrCode', 'deltaQty']
     }
   },
   {
@@ -549,6 +576,20 @@ export function executeToolOnState(state, name, args = {}) {
         cantidad: r.qty
       }));
 
+    const otrosProductos = (state.products || [])
+      .filter((p) => p && !p.deleted)
+      .map((p) => ({
+        id: p.id,
+        sku: p.code,
+        nombre: p.name,
+        categoria: p.category,
+        variante: p.variant || 'ÚNICA',
+        precioLempiras: (p.price || 0) / 100,
+        existencias: p.stock || 0,
+        stockMinimo: p.minStock ?? 5,
+        visibleEnTienda: Boolean(p.showInCatalog)
+      }));
+
     return {
       mutated: false,
       result: {
@@ -556,7 +597,80 @@ export function executeToolOnState(state, name, args = {}) {
         totalUnidadesDisponibles: rows.reduce((s, r) => (r.existencias > 0 ? s + r.existencias : s), 0),
         totalPorCubrirBajoPedido: rows.reduce((s, r) => (r.existencias < 0 ? s + Math.abs(r.existencias) : s), 0),
         variantes: rows,
-        prendasYaEstampadas: readyMade
+        prendasYaEstampadas: readyMade,
+        otrosProductos
+      }
+    };
+  }
+
+  if (name === 'list_products') {
+    const q = normText(args.query || '');
+    const cat = normText(args.category || '');
+    const products = (state.products || [])
+      .filter((p) => p && !p.deleted)
+      .filter((p) => (cat ? normText(p.category || '').includes(cat) : true))
+      .filter((p) => (args.onlyInStock ? (p.stock || 0) > 0 : true))
+      .filter((p) =>
+        q
+          ? normText(p.name || '').includes(q) ||
+            normText(p.code || '').includes(q) ||
+            normText(p.variant || '').includes(q) ||
+            normText(p.category || '').includes(q)
+          : true
+      )
+      .map((p) => ({
+        id: p.id,
+        sku: p.code,
+        nombre: p.name,
+        categoria: p.category,
+        variante: p.variant || 'ÚNICA',
+        precioLempiras: (p.price || 0) / 100,
+        costoLempiras: (p.cost || 0) / 100,
+        existencias: p.stock || 0,
+        stockMinimo: p.minStock ?? 5,
+        visibleEnTienda: Boolean(p.showInCatalog)
+      }));
+
+    return {
+      mutated: false,
+      result: {
+        totalProductos: products.length,
+        totalUnidades: products.reduce((s, p) => s + Math.max(0, p.existencias), 0),
+        productos: products
+      }
+    };
+  }
+
+  if (name === 'adjust_product_stock') {
+    const delta = Math.trunc(Number(args.deltaQty) || 0);
+    if (!delta) throw new Error('deltaQty debe ser un número entero distinto de 0');
+    const needle = String(args.productIdOrCode || '').trim();
+    if (!needle) throw new Error('Debes indicar productIdOrCode (ID, SKU o nombre del producto)');
+    const nNorm = normText(needle);
+    const list = Array.isArray(state.products) ? state.products : [];
+    const prod =
+      list.find((p) => p && !p.deleted && (p.id === needle || normText(p.code) === nNorm)) ||
+      list.find((p) => p && !p.deleted && normText(p.name) === nNorm) ||
+      list.find((p) => p && !p.deleted && normText(p.name).includes(nNorm));
+    if (!prod) throw new Error(`Producto no encontrado: ${needle}`);
+
+    const before = prod.stock || 0;
+    const after = before + delta;
+    const ts = Math.max(Date.now(), (prod.updatedAt || 0) + 1);
+    prod.stock = after;
+    prod.updatedAt = ts;
+
+    return {
+      mutated: true,
+      result: {
+        mensaje: `Stock de ${prod.name} (${prod.code}) actualizado: ${before} -> ${after} (${delta > 0 ? `+${delta}` : delta})`,
+        productoId: prod.id,
+        sku: prod.code,
+        nombre: prod.name,
+        categoria: prod.category,
+        existenciaAnterior: before,
+        ajuste: delta,
+        existenciaActual: after
       }
     };
   }
@@ -935,14 +1049,24 @@ export function executeToolOnState(state, name, args = {}) {
     if (targetStatus === 'cancelado' && prevStatus !== 'cancelado' && prevStatus !== 'borrador') {
       for (const it of order.items || []) {
         if ((it.fromStock || 0) > 0 && !it.isReadyMade) {
-          state.movements.push({
-            id: `cancel-${order.id}-${it.id}-${ts}`,
-            key: vkey(it.brandId, it.colorId, it.size),
-            delta: it.fromStock,
-            reason: 'cancelacion',
-            orderId: order.id,
-            at: ts
-          });
+          if (it.isGeneralProduct || it.productId) {
+            const prod = (state.products || []).find(
+              (p) => p && (p.id === it.productId || p.id === it.colorId)
+            );
+            if (prod) {
+              prod.stock = (prod.stock || 0) + it.fromStock;
+              prod.updatedAt = Math.max(ts, (prod.updatedAt || 0) + 1);
+            }
+          } else {
+            state.movements.push({
+              id: `cancel-${order.id}-${it.id}-${ts}`,
+              key: vkey(it.brandId, it.colorId, it.size),
+              delta: it.fromStock,
+              reason: 'cancelacion',
+              orderId: order.id,
+              at: ts
+            });
+          }
           it.fromStock = 0;
         }
       }
@@ -950,14 +1074,24 @@ export function executeToolOnState(state, name, args = {}) {
       for (const it of order.items || []) {
         if (!it.isReadyMade && (it.fromStock || 0) === 0) {
           it.fromStock = it.qty;
-          state.movements.push({
-            id: `react-${order.id}-${it.id}-${ts}`,
-            key: vkey(it.brandId, it.colorId, it.size),
-            delta: -it.qty,
-            reason: 'venta',
-            orderId: order.id,
-            at: ts
-          });
+          if (it.isGeneralProduct || it.productId) {
+            const prod = (state.products || []).find(
+              (p) => p && (p.id === it.productId || p.id === it.colorId)
+            );
+            if (prod) {
+              prod.stock = (prod.stock || 0) - it.qty;
+              prod.updatedAt = Math.max(ts, (prod.updatedAt || 0) + 1);
+            }
+          } else {
+            state.movements.push({
+              id: `react-${order.id}-${it.id}-${ts}`,
+              key: vkey(it.brandId, it.colorId, it.size),
+              delta: -it.qty,
+              reason: 'venta',
+              orderId: order.id,
+              at: ts
+            });
+          }
         }
       }
     }

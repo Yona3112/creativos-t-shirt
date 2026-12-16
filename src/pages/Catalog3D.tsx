@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getState, useAppState, useStock, useSyncStatus } from '../lib/store';
-import { activeBrands, brandColors, normalPrice, vkey } from '../lib/inventory';
+import { activeBrands, activeProducts, brandColors, normalPrice, vkey } from '../lib/inventory';
 import { updateSettings, deleteColor, purgeGarbageData, updateColor } from '../lib/actions';
 import { money } from '../lib/money';
 import { uid } from '../lib/ids';
@@ -48,7 +48,8 @@ import {
   type CustomerWebOrderPayload,
   type SharedCatalogColor,
   type SharedCatalogDesignRef,
-  type SharedCatalogPayload
+  type SharedCatalogPayload,
+  type SharedCatalogProduct
 } from '../lib/publicCatalog';
 
 const WIZARD_KEYS = ['studio', 'size', 'data'] as const;
@@ -121,6 +122,9 @@ export interface CustomerCartItem {
   designThumb?: string | null;
   placement: DecalPlacement;
   scale: number;
+  isGeneralProduct?: boolean;
+  productId?: string | null;
+  productCategory?: string | null;
 }
 
 export {
@@ -392,6 +396,20 @@ export default function Catalog3D() {
         ? settings.sizes.filter((sz) => settings.storeSizes!.includes(sz))
         : settings.sizes;
 
+    const publicProducts: SharedCatalogProduct[] = activeProducts(state)
+      .filter((p) => Boolean(p.showInCatalog))
+      .map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        category: p.category,
+        variant: p.variant || undefined,
+        price: p.price,
+        stock: Math.max(0, p.stock),
+        photoId: p.photoId || null,
+        notes: p.notes || undefined
+      }));
+
     return {
       storeName: settings.storeName,
       storePhone: settings.storePhone,
@@ -425,6 +443,7 @@ export default function Catalog3D() {
         allowedColorMode: d.allowedColorMode,
         allowedColorIds: d.allowedColorIds
       })),
+      products: publicProducts,
       stock: stockMap,
       paymentMethods: Array.from(
         new Set([
@@ -458,6 +477,15 @@ export default function Catalog3D() {
         } catch {}
       }
       entries.push({ photoId: d.photoId, data: imgData });
+    }
+    for (const p of activeProducts(state)) {
+      if (!p.showInCatalog || !p.photoId) continue;
+      let imgData: string | null = null;
+      try {
+        const row = await db.photos.get(p.photoId);
+        imgData = row?.data || null;
+      } catch {}
+      entries.push({ photoId: p.photoId, data: imgData });
     }
     return syncCatalogPhotosSmart(entries);
   };
@@ -1186,6 +1214,21 @@ export function CustomerCatalogView({
       wholesaleMin: hasAuthoritativeBase
         ? base.wholesaleMin
         : state.settings.wholesaleMin || base.wholesaleMin,
+      products: hasAuthoritativeBase
+        ? base.products || []
+        : activeProducts(state)
+            .filter((p) => Boolean(p.showInCatalog))
+            .map((p) => ({
+              id: p.id,
+              code: p.code,
+              name: p.name,
+              category: p.category,
+              variant: p.variant || undefined,
+              price: p.price,
+              stock: Math.max(0, p.stock),
+              photoId: p.photoId || null,
+              notes: p.notes || undefined
+            })),
       campaigns: base.campaigns || [...DEFAULT_CAMPAIGNS],
       activeCampaign: initialPayload.lockedCampaign ? initialPayload.activeCampaign || 'all' : 'all',
       lockedCampaign: Boolean(initialPayload.lockedCampaign)
@@ -1193,6 +1236,21 @@ export function CustomerCatalogView({
   }, [cloudPayload, initialPayload, onExitPreview, state]);
 
   const isCampaignLocked = Boolean(initialPayload.lockedCampaign);
+  const publicProducts = useMemo(() => payload.products || [], [payload.products]);
+  const showProductsTab = !isCampaignLocked && publicProducts.length > 0;
+  const [storeMode, setStoreMode] = useState<'camisas' | 'productos'>('camisas');
+  const [prodCatFilter, setProdCatFilter] = useState<string>('all');
+  const productCategories = useMemo(
+    () => Array.from(new Set(publicProducts.map((p) => p.category).filter(Boolean))),
+    [publicProducts]
+  );
+  const filteredPublicProducts = useMemo(
+    () =>
+      prodCatFilter === 'all'
+        ? publicProducts
+        : publicProducts.filter((p) => p.category === prodCatFilter),
+    [publicProducts, prodCatFilter]
+  );
   const [selectedColor, setSelectedColor] = useState<SharedCatalogColor>(payload.colors[0]);
   const [designUrl, setDesignUrl] = useState<string | null>(initialDesignUrl);
   const [clientCampaign, setClientCampaign] = useState<string>(() =>
@@ -1469,21 +1527,55 @@ export function CustomerCatalogView({
     incoming: CustomerCartItem,
     preserveIncomingId = false
   ): CustomerCartItem[] => {
-    const idx = base.findIndex(
-      (it) =>
+    const idx = base.findIndex((it) => {
+      if (incoming.isGeneralProduct || incoming.productId) {
+        return (
+          Boolean(it.isGeneralProduct || it.productId) &&
+          it.productId === incoming.productId &&
+          it.unitPrice === incoming.unitPrice
+        );
+      }
+      if (it.isGeneralProduct || it.productId) return false;
+      return (
         it.colorName === incoming.colorName &&
         it.size === incoming.size &&
         it.unitPrice === incoming.unitPrice &&
         (it.designId || null) === (incoming.designId || null) &&
         (it.designName || null) === (incoming.designName || null) &&
         it.placement === incoming.placement
-    );
+      );
+    });
     if (idx >= 0) {
       const next = [...base];
       next[idx] = { ...next[idx], qty: next[idx].qty + incoming.qty };
       return next;
     }
     return [...base, preserveIncomingId ? incoming : { ...incoming, id: uid() }];
+  };
+
+  const handleAddGeneralProductToCart = (p: SharedCatalogProduct, photoUrl: string | null) => {
+    const newItem: CustomerCartItem = {
+      id: uid(),
+      brandName: p.category || 'Otros',
+      colorName: p.name,
+      colorHex: '#1E293B',
+      size: p.variant || 'ÚNICA',
+      qty: 1,
+      unitPrice: p.price,
+      designId: null,
+      designName: p.name,
+      designCode: p.code,
+      photoUrl,
+      photoId: p.photoId || null,
+      placement: 'back',
+      scale: 2.0,
+      isGeneralProduct: true,
+      productId: p.id,
+      productCategory: p.category
+    };
+    setCustomerCart((prev) => mergeCartItems(prev, newItem));
+    setJustAddedToCart(true);
+    toast(`🎁 ${p.name} agregado al carrito`, 'ok');
   };
 
   const effectiveOrderItems: CustomerCartItem[] = useMemo(() => {
@@ -1644,7 +1736,8 @@ export function CustomerCatalogView({
           itemThumb = null;
         }
         const isCustomClientPhoto =
-          !it.designId || !it.photoId || it.photoId.startsWith('photo_client_');
+          !it.isGeneralProduct &&
+          (!it.designId || !it.photoId || it.photoId.startsWith('photo_client_'));
         if (!itemPid) {
           itemPid = `photo_${orderId}_${i}`;
         }
@@ -1671,7 +1764,10 @@ export function CustomerCatalogView({
         photoId: itemPid,
         designThumb: itemThumb,
         placement: it.placement,
-        scale: it.scale
+        scale: it.scale,
+        isGeneralProduct: it.isGeneralProduct || undefined,
+        productId: it.productId || undefined,
+        productCategory: it.productCategory || undefined
       });
     }
 
@@ -1728,8 +1824,15 @@ export function CustomerCatalogView({
 
     let itemsDetailsText = '';
     if (webOrderItems.length > 1) {
-      itemsDetailsText = `\n👕 *DETALLE DEL PEDIDO (${finalUnits} prendas en total):*\n${webOrderItems
+      itemsDetailsText = `\n🛍️ *DETALLE DEL PEDIDO (${finalUnits} artículos en total):*\n${webOrderItems
         .map((it, idx) => {
+          if (it.isGeneralProduct || it.productId) {
+            const varPart = it.size && it.size !== 'ÚNICA' ? ` · ${it.size}` : '';
+            const codePart = it.designCode ? ` [${it.designCode}]` : '';
+            return `${idx + 1}. *${it.qty}x 🎁 ${it.colorName}* (${it.brandName}${varPart})${codePart} — ${money(
+              it.qty * it.unitPrice
+            )}`;
+          }
           const side = it.placement === 'back' ? 'Espalda' : 'Frente';
           const dPart = it.designName
             ? ` · Diseño: *${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}* (${side})`
@@ -1739,6 +1842,10 @@ export function CustomerCatalogView({
           )}`;
         })
         .join('\n')}\n• Total: *${money(finalTotal)}*`;
+    } else if (firstItem.isGeneralProduct || firstItem.productId) {
+      const codePart = firstItem.designCode ? `\n• SKU: ${firstItem.designCode}` : '';
+      const varPart = firstItem.size && firstItem.size !== 'ÚNICA' ? `\n• Variante: ${firstItem.size}` : '';
+      itemsDetailsText = `\n🎁 *DETALLE DEL PRODUCTO:*\n• Producto: *${firstItem.colorName}*\n• Categoría: ${firstItem.brandName}${codePart}${varPart}\n• Cantidad: ${firstItem.qty} uds (${money(firstItem.unitPrice)} c/u)\n• Total: *${money(finalTotal)}*`;
     } else {
       const codePrefix = firstItem.designCode ? `[${firstItem.designCode}] ` : '';
       const sideText = firstItem.placement === 'back' ? 'ESPALDA' : 'FRENTE';
@@ -1750,7 +1857,7 @@ export function CustomerCatalogView({
 
     const campaignLine =
       clientCampaign && clientCampaign !== 'all' ? `\n✨ *Colección / Campaña:* ${clientCampaign}` : '';
-    const orderText = `¡Hola ${payload.storeName}! 👋 Quiero hacer este pedido desde la Tienda 3D:\n${clientHeader}${campaignLine}${itemsDetailsText}\n\n🖼️ *Ver pedido con foto de diseño en 1 clic (Taller):*\n${importUrl}`;
+    const orderText = `¡Hola ${payload.storeName}! 👋 Quiero hacer este pedido desde la Tienda 3D:\n${clientHeader}${campaignLine}${itemsDetailsText}\n\n🖼️ *Ver pedido en 1 clic (POS / Taller):*\n${importUrl}`;
 
     const targetHref = payload.storePhone
       ? whatsappUrl(payload.storePhone, orderText)
@@ -1772,11 +1879,12 @@ export function CustomerCatalogView({
         total: finalTotal,
         designName:
           webOrderItems.length > 1
-            ? `${webOrderItems.length} prendas variadas`
-            : firstItem.designName || 'Camisa Lisa',
+            ? `${webOrderItems.length} artículos variados`
+            : firstItem.designName || (firstItem.isGeneralProduct ? firstItem.colorName : 'Camisa Lisa'),
         designCode: firstItem.designCode,
         designUrl: finalCartItems[0]?.photoUrl || firstItem.designThumb || null,
         placement: firstItem.placement,
+        isGeneralProduct: firstItem.isGeneralProduct,
         paymentLabel: selectedPaymentMethod,
         stockNote: clientCampaign !== 'all' ? `Colección: ${clientCampaign}` : undefined,
         items: webOrderItems.map((it, idx) => ({
@@ -1789,7 +1897,8 @@ export function CustomerCatalogView({
           designName: it.designName,
           designCode: it.designCode,
           designUrl: finalCartItems[idx]?.photoUrl || it.designThumb || null,
-          placement: it.placement
+          placement: it.placement,
+          isGeneralProduct: it.isGeneralProduct
         }))
       };
       const [canvas, pdfFile] = await Promise.all([
@@ -1810,6 +1919,9 @@ export function CustomerCatalogView({
       window.open(targetHref, '_blank', 'noopener,noreferrer');
     }
   };
+
+  const inProductsCatalog = showProductsTab && storeMode === 'productos' && step < WIZARD_LAST;
+  const cartOnlyTotal = customerCart.reduce((s, it) => s + it.qty * it.unitPrice, 0);
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#F5F5F7] pb-44 text-slate-900 sm:pb-28">
@@ -1836,7 +1948,7 @@ export function CustomerCatalogView({
             <h1 className="truncate text-lg font-bold tracking-tight text-slate-900">
               {payload.storeName}
             </h1>
-            {clientCampaign && clientCampaign !== 'all' && (
+            {clientCampaign && clientCampaign !== 'all' && !inProductsCatalog && (
               <p className="truncate text-[11px] font-medium text-slate-500">
                 Colección {clientCampaign}
               </p>
@@ -1857,61 +1969,158 @@ export function CustomerCatalogView({
               </button>
             )}
 
-            <div className="inline-flex shrink-0 items-center rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm">
-              {money(unitPrice)} c/u
-            </div>
+            {!inProductsCatalog && (
+              <div className="inline-flex shrink-0 items-center rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm">
+                {money(unitPrice)} c/u
+              </div>
+            )}
           </div>
         </div>
       </header>
 
       <div ref={wizardTopRef} className="mx-auto max-w-2xl space-y-3 px-3 pt-3">
-        {/* PROGRESO COMPACTO DEL ASISTENTE EN 3 PASOS */}
-        <div className="rounded-[18px] border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-sm">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <h2 className="truncate text-sm font-extrabold tracking-tight text-slate-900">
-              {WIZARD_STEPS[step].title}
-            </h2>
-            <span className="shrink-0 text-[11px] font-bold text-slate-500 tabular-nums">
-              Paso {step + 1} de {WIZARD_LAST + 1}
-            </span>
+        {/* SELECTOR OPCIONAL: CAMISAS 3D vs OTROS PRODUCTOS (solo si hay productos publicados) */}
+        {showProductsTab && (
+          <div className="grid grid-cols-2 gap-1.5 rounded-[18px] border border-slate-200/80 bg-white p-1.5 shadow-sm">
+            <button
+              type="button"
+              onClick={() => {
+                setStoreMode('camisas');
+                if (step === WIZARD_LAST) goToStep(0);
+              }}
+              className={`rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                storeMode === 'camisas' && step < WIZARD_LAST
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              👕 Camisas 3D
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStoreMode('productos');
+                if (step === WIZARD_LAST) goToStep(0);
+              }}
+              className={`rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                storeMode === 'productos' && step < WIZARD_LAST
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              🎁 Otros Productos ({publicProducts.length})
+            </button>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {WIZARD_STEPS.map((stInfo, i) => {
-              const unlocked = i <= maxStepReached || (i === WIZARD_LAST && customerCart.length > 0);
-              const active = i === step;
-              return (
-                <button
-                  key={stInfo.short}
-                  type="button"
-                  disabled={!unlocked}
-                  aria-label={`Paso ${i + 1}: ${stInfo.title}`}
-                  aria-current={active ? 'step' : undefined}
-                  onClick={() => unlocked && goToStep(i)}
-                  className="group flex flex-col items-start gap-1 text-left disabled:cursor-default"
-                >
-                  <span
-                    className={`h-1.5 w-full rounded-full transition-colors ${
-                      i <= step ? 'bg-slate-900' : unlocked ? 'bg-slate-400' : 'bg-slate-200'
-                    }`}
-                  />
-                  <span
-                    className={`truncate text-[10px] font-semibold ${
-                      active
-                        ? 'text-slate-900'
-                        : unlocked
-                        ? 'text-slate-500 group-hover:text-slate-800'
-                        : 'text-slate-300'
+        )}
+
+        {/* VITRINA SEPARADA DE OTROS PRODUCTOS (SIN MEZCLAR CON EL MODELO 3D) */}
+        {inProductsCatalog && (
+          <section className="space-y-3">
+            <div className="rounded-[20px] border border-slate-200/80 bg-white p-4 shadow-sm">
+              <h2 className="text-base font-extrabold tracking-tight text-slate-900">
+                🎁 Otros Productos
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Agrega gorras, tazas, termos o regalos y combínalos con tus camisas en un solo pedido.
+              </p>
+
+              {productCategories.length > 1 && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setProdCatFilter('all')}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                      prodCatFilter === 'all'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                   >
-                    {i + 1}. {stInfo.short}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                    Todos ({publicProducts.length})
+                  </button>
+                  {productCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setProdCatFilter(cat)}
+                      className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                        prodCatFilter === cat
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
-        {step === 0 ? (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {filteredPublicProducts.map((prod) => (
+                <StoreProductCard
+                  key={prod.id}
+                  product={prod}
+                  inCartQty={
+                    customerCart.find(
+                      (it) => (it.isGeneralProduct || it.productId) && it.productId === prod.id
+                    )?.qty || 0
+                  }
+                  onAdd={(photoUrl) => handleAddGeneralProductToCart(prod, photoUrl)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* PROGRESO COMPACTO DEL ASISTENTE EN 3 PASOS */}
+        {!inProductsCatalog && (
+          <div className="rounded-[18px] border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-sm">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <h2 className="truncate text-sm font-extrabold tracking-tight text-slate-900">
+                {WIZARD_STEPS[step].title}
+              </h2>
+              <span className="shrink-0 text-[11px] font-bold text-slate-500 tabular-nums">
+                Paso {step + 1} de {WIZARD_LAST + 1}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {WIZARD_STEPS.map((stInfo, i) => {
+                const unlocked = i <= maxStepReached || (i === WIZARD_LAST && customerCart.length > 0);
+                const active = i === step;
+                return (
+                  <button
+                    key={stInfo.short}
+                    type="button"
+                    disabled={!unlocked}
+                    aria-label={`Paso ${i + 1}: ${stInfo.title}`}
+                    aria-current={active ? 'step' : undefined}
+                    onClick={() => unlocked && goToStep(i)}
+                    className="group flex flex-col items-start gap-1 text-left disabled:cursor-default"
+                  >
+                    <span
+                      className={`h-1.5 w-full rounded-full transition-colors ${
+                        i <= step ? 'bg-slate-900' : unlocked ? 'bg-slate-400' : 'bg-slate-200'
+                      }`}
+                    />
+                    <span
+                      className={`truncate text-[10px] font-semibold ${
+                        active
+                          ? 'text-slate-900'
+                          : unlocked
+                          ? 'text-slate-500 group-hover:text-slate-800'
+                          : 'text-slate-300'
+                      }`}
+                    >
+                      {i + 1}. {stInfo.short}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {!inProductsCatalog && step === 0 ? (
           <InteractiveShirt3D
             hex={selectedColor?.hex || '#111827'}
             colorName={selectedColor?.name || ''}
@@ -2008,7 +2217,7 @@ export function CustomerCatalogView({
             autoMotion
             wizardStep="studio"
           />
-        ) : step === 1 ? (
+        ) : !inProductsCatalog && step === 1 ? (
           <div className="flex items-center gap-3 rounded-[22px] border border-slate-200/80 bg-white p-3 shadow-sm">
             <div
               className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-black/10 p-1.5 shadow-inner"
@@ -2051,7 +2260,7 @@ export function CustomerCatalogView({
         ) : null}
 
         {/* PASO 2: SELECCIÓN MULTI-TALLA, CANTIDAD Y GUÍA DE MEDIDAS */}
-        {step === 1 && (
+        {!inProductsCatalog && step === 1 && (
           <div className="space-y-3">
             <section className="space-y-4 rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2212,65 +2421,116 @@ export function CustomerCatalogView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold tracking-tight text-slate-900">
-                    Tu pedido ({effectiveTotalQty} {effectiveTotalQty === 1 ? 'prenda' : 'prendas'})
+                    Tu pedido ({effectiveTotalQty} {effectiveTotalQty === 1 ? 'artículo' : 'artículos'})
                   </h2>
                   <p className="text-[11px] text-slate-500">Revisa los detalles antes de confirmar</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (justAddedToCart) goToStep(0);
-                    else handleAddToCart(true);
-                  }}
-                  className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-800 transition hover:bg-slate-100 active:scale-95"
-                >
-                  + Agregar otra
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {showProductsTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStoreMode('productos');
+                        goToStep(0);
+                      }}
+                      className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-bold text-slate-800 transition hover:bg-slate-100 active:scale-95"
+                    >
+                      + 🎁 Otros
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreMode('camisas');
+                      if (justAddedToCart) goToStep(0);
+                      else handleAddToCart(true);
+                    }}
+                    className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-800 transition hover:bg-slate-100 active:scale-95"
+                  >
+                    + Agregar camisa
+                  </button>
+                </div>
               </div>
 
               <ul className="divide-y divide-slate-100">
                 {effectiveOrderItems.map((it) => {
+                  const isGen = Boolean(it.isGeneralProduct || it.productId);
                   const isBack = it.placement === 'back';
                   return (
                     <li key={it.id} className="flex items-center gap-3 py-2.5">
-                      <div
-                        className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-black/10 p-1 shadow-sm"
-                        style={{ backgroundColor: it.colorHex || '#111827' }}
-                      >
-                        {it.photoUrl ? (
-                          <img
-                            src={it.photoUrl}
-                            alt={it.designName || 'Diseño'}
-                            className="h-full w-full object-contain"
-                          />
-                        ) : (
-                          <span className="text-lg">👕</span>
-                        )}
-                        <span className="absolute inset-x-0 bottom-0 bg-black/65 text-center text-[8px] font-bold text-white">
-                          {isBack ? 'Espalda' : 'Frente'}
-                        </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-bold text-slate-900">
-                            {it.colorName} · Talla {it.size}
-                          </span>
-                          {it.id.startsWith('__draft__') && (
-                            <button
-                              type="button"
-                              onClick={() => goToStep(0)}
-                              className="text-[11px] font-semibold text-slate-500 underline hover:text-slate-900"
-                            >
-                              Editar
-                            </button>
+                      {isGen ? (
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-sm">
+                          {it.photoUrl ? (
+                            <img
+                              src={it.photoUrl}
+                              alt={it.colorName}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-xl">🎁</span>
                           )}
                         </div>
-                        <div className="truncate text-[11px] text-slate-500">
-                          {it.designName
-                            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-                            : 'Camisa Lisa'}
+                      ) : (
+                        <div
+                          className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-black/10 p-1 shadow-sm"
+                          style={{ backgroundColor: it.colorHex || '#111827' }}
+                        >
+                          {it.photoUrl ? (
+                            <img
+                              src={it.photoUrl}
+                              alt={it.designName || 'Diseño'}
+                              className="h-full w-full object-contain"
+                            />
+                          ) : (
+                            <span className="text-lg">👕</span>
+                          )}
+                          <span className="absolute inset-x-0 bottom-0 bg-black/65 text-center text-[8px] font-bold text-white">
+                            {isBack ? 'Espalda' : 'Frente'}
+                          </span>
                         </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        {isGen ? (
+                          <>
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                {it.productCategory || it.brandName || 'Producto'}
+                              </span>
+                              <span className="truncate text-xs font-bold text-slate-900">
+                                {it.colorName}
+                              </span>
+                            </div>
+                            <div className="truncate text-[11px] text-slate-500">
+                              {[it.designCode, it.size && it.size !== 'ÚNICA' ? it.size : ''].filter(Boolean).join(' · ') || 'Producto de tienda'}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-bold text-slate-900">
+                                {it.colorName} · Talla {it.size}
+                              </span>
+                              {it.id.startsWith('__draft__') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStoreMode('camisas');
+                                    goToStep(0);
+                                  }}
+                                  className="text-[11px] font-semibold text-slate-500 underline hover:text-slate-900"
+                                >
+                                  Editar
+                                </button>
+                              )}
+                            </div>
+                            <div className="truncate text-[11px] text-slate-500">
+                              {it.designName
+                                ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
+                                : 'Camisa Lisa'}
+                            </div>
+                          </>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5">
@@ -2452,50 +2712,97 @@ export function CustomerCatalogView({
         style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom))' }}
       >
         <div className="mx-auto max-w-2xl space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 truncate text-xs font-medium text-slate-500">
-              {effectiveOrderItems.length === 1
-                ? `${effectiveOrderItems[0].colorName} · ${
-                    effectiveOrderItems[0].placement === 'back' ? 'Espalda' : 'Frente'
-                  } · Talla ${effectiveOrderItems[0].size} · ${effectiveTotalQty} ${
-                    effectiveTotalQty === 1 ? 'ud' : 'uds'
-                  }${
-                    effectiveOrderItems[0].designName ? ` · ${effectiveOrderItems[0].designName}` : ''
-                  }`
-                : `${effectiveOrderItems.length} diseños/prendas · ${effectiveTotalQty} uds en tu pedido`}
-            </div>
-            <div className="shrink-0 text-base font-bold tracking-tight text-slate-900 sm:text-lg">
-              {money(effectiveTotalPrice)}
-            </div>
-          </div>
+          {inProductsCatalog ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 truncate text-xs font-medium text-slate-500">
+                  {cartTotalQty > 0
+                    ? `🛒 ${cartTotalQty} ${cartTotalQty === 1 ? 'artículo' : 'artículos'} en tu carrito`
+                    : 'Toca "+ Agregar" en cualquier producto'}
+                </div>
+                <div className="shrink-0 text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+                  {money(cartOnlyTotal)}
+                </div>
+              </div>
+              <div className="grid grid-cols-[auto_1fr] gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStoreMode('camisas')}
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-full border border-slate-300 bg-white px-4 text-xs font-bold text-slate-800 shadow-sm transition active:scale-95"
+                >
+                  👕 Camisas 3D
+                </button>
+                {cartTotalQty > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => goToStep(WIZARD_LAST)}
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
+                  >
+                    Revisar y confirmar ({cartTotalQty}) →
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setStoreMode('camisas')}
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
+                  >
+                    Personalizar camisa 3D →
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 truncate text-xs font-medium text-slate-500">
+                  {effectiveOrderItems.length === 1
+                    ? effectiveOrderItems[0].isGeneralProduct || effectiveOrderItems[0].productId
+                      ? `🎁 ${effectiveOrderItems[0].colorName} · ${effectiveTotalQty} ${
+                          effectiveTotalQty === 1 ? 'ud' : 'uds'
+                        }`
+                      : `${effectiveOrderItems[0].colorName} · ${
+                          effectiveOrderItems[0].placement === 'back' ? 'Espalda' : 'Frente'
+                        } · Talla ${effectiveOrderItems[0].size} · ${effectiveTotalQty} ${
+                          effectiveTotalQty === 1 ? 'ud' : 'uds'
+                        }${
+                          effectiveOrderItems[0].designName ? ` · ${effectiveOrderItems[0].designName}` : ''
+                        }`
+                    : `${effectiveOrderItems.length} artículos · ${effectiveTotalQty} uds en tu pedido`}
+                </div>
+                <div className="shrink-0 text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+                  {money(effectiveTotalPrice)}
+                </div>
+              </div>
 
-          <div className="grid grid-cols-[auto_1fr] gap-2">
-            <button
-              type="button"
-              onClick={() => goToStep(step - 1)}
-              disabled={step === 0}
-              className="inline-flex min-h-[48px] items-center justify-center rounded-full border border-slate-300 bg-white px-5 text-sm font-bold text-slate-800 shadow-sm transition active:scale-95 disabled:opacity-30"
-            >
-              ← Atrás
-            </button>
-            {step < WIZARD_LAST ? (
-              <button
-                type="button"
-                onClick={() => goToStep(step + 1)}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
-              >
-                {step === 0 ? 'Elegir tallas →' : 'Revisar pedido →'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleSendOrderWhatsApp()}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-[#25D366] px-5 text-sm font-bold text-white shadow-md transition hover:bg-[#1ebe5b] active:scale-95"
-              >
-                {isDeliveryReady ? '✅ Enviar pedido por WhatsApp' : '🔒 Completa nombre y WhatsApp'}
-              </button>
-            )}
-          </div>
+              <div className="grid grid-cols-[auto_1fr] gap-2">
+                <button
+                  type="button"
+                  onClick={() => goToStep(step - 1)}
+                  disabled={step === 0}
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-full border border-slate-300 bg-white px-5 text-sm font-bold text-slate-800 shadow-sm transition active:scale-95 disabled:opacity-30"
+                >
+                  ← Atrás
+                </button>
+                {step < WIZARD_LAST ? (
+                  <button
+                    type="button"
+                    onClick={() => goToStep(step + 1)}
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
+                  >
+                    {step === 0 ? 'Elegir tallas →' : 'Revisar pedido →'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleSendOrderWhatsApp()}
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-[#25D366] px-5 text-sm font-bold text-white shadow-md transition hover:bg-[#1ebe5b] active:scale-95"
+                  >
+                    {isDeliveryReady ? '✅ Enviar pedido por WhatsApp' : '🔒 Completa nombre y WhatsApp'}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -2560,5 +2867,105 @@ export function CustomerCatalogView({
         )}
       </Modal>
     </div>
+  );
+}
+
+function StoreProductCard({
+  product,
+  inCartQty,
+  onAdd
+}: {
+  product: SharedCatalogProduct;
+  inCartQty: number;
+  onAdd: (photoUrl: string | null) => void;
+}) {
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const pid = product.photoId;
+    if (!pid) {
+      setPhotoUrl(null);
+      return;
+    }
+    void (async () => {
+      try {
+        const local = await db.photos.get(pid);
+        if (active && local?.data) {
+          setPhotoUrl(local.data);
+          return;
+        }
+      } catch {}
+      const remote = await fetchSharedPhoto(pid);
+      if (active && remote) {
+        setPhotoUrl(remote);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [product.photoId]);
+
+  return (
+    <article className="flex flex-col overflow-hidden rounded-[20px] border border-slate-200/80 bg-white shadow-sm transition hover:shadow-md">
+      <div className="relative aspect-square w-full overflow-hidden bg-slate-100">
+        {photoUrl ? (
+          <img
+            src={photoUrl}
+            alt={product.name}
+            className="h-full w-full object-cover"
+            loading="lazy"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-4xl text-slate-400">
+            🎁
+          </div>
+        )}
+        <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-slate-800 shadow-sm backdrop-blur">
+          {product.category}
+        </span>
+        {inCartQty > 0 && (
+          <span className="absolute right-2 top-2 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm">
+            ✓ {inCartQty}
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-1 flex-col justify-between gap-2 p-3">
+        <div>
+          <h3 className="line-clamp-2 text-xs font-extrabold leading-snug text-slate-900">
+            {product.name}
+          </h3>
+          {product.variant && (
+            <p className="mt-0.5 truncate text-[11px] text-slate-500">{product.variant}</p>
+          )}
+          {product.notes && (
+            <p className="mt-0.5 line-clamp-2 text-[10px] text-slate-400">{product.notes}</p>
+          )}
+        </div>
+
+        <div className="space-y-2 pt-1">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-sm font-black text-slate-900">{money(product.price)}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                product.stock > 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-amber-50 text-amber-700'
+              }`}
+            >
+              {product.stock > 0 ? `${product.stock} disp.` : 'Bajo pedido'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onAdd(photoUrl)}
+            className="inline-flex min-h-[38px] w-full items-center justify-center rounded-full bg-slate-900 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 active:scale-95"
+          >
+            {inCartQty > 0 ? `+ Agregar otro (${inCartQty})` : '+ Agregar'}
+          </button>
+        </div>
+      </div>
+    </article>
   );
 }

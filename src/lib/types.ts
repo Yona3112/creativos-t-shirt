@@ -70,6 +70,12 @@ export interface OrderItem {
   /** True si proviene de Prendas Ya Estampadas (no descuenta camisas en blanco). */
   isReadyMade?: boolean;
   readyMadeId?: string | null;
+  /** True si proviene del Inventario de Otros Productos (gorras, tazas, termos, regalos, etc.). */
+  isGeneralProduct?: boolean;
+  productId?: string | null;
+  productCategory?: string | null;
+  /** Costo unitario al momento de la venta para cálculo exacto de ganancia bruta en Reportes. */
+  unitCost?: Cents | null;
 }
 
 export interface ShipTo {
@@ -220,6 +226,32 @@ export interface ReadyMadeShirt {
   notes?: string;
 }
 
+export interface GeneralProduct extends Entity {
+  /** Código SKU o código de barras (ej. PRD-001) */
+  code: string;
+  /** Nombre del producto (ej. Gorra Trucker, Taza 11oz Sublimada, Termo 20oz) */
+  name: string;
+  /** Categoría (ej. Gorras, Tazas y Termos, Sudaderas, Accesorios, Regalos) */
+  category: string;
+  /** Presentación / color / variante opcional (ej. Negro, 11oz, Única) */
+  variant?: string;
+  /** Precio de venta al público en centavos */
+  price: Cents;
+  /** Costo unitario de compra en centavos */
+  cost: Cents;
+  /** Existencia actual (puede quedar en negativo si se vende bajo pedido) */
+  stock: number;
+  /** Umbral de alerta de stock bajo */
+  minStock: number;
+  /** Foto real del producto almacenada en cgs_photos / Dexie */
+  photoId?: string | null;
+  /** Notas o descripción breve */
+  notes?: string;
+  /** Si es true, aparece en la pestaña "Más Productos" de la Tienda Web (#tienda), nunca en el maniquí 3D de camisas */
+  showInCatalog?: boolean;
+  createdAt: number;
+}
+
 export interface AppState {
   version: 1;
   settings: Settings;
@@ -230,6 +262,8 @@ export interface AppState {
   movements: Movement[];
   catalogDesigns?: CatalogDesign[];
   readyMadeStock?: ReadyMadeShirt[];
+  /** Inventario de Otros Productos (no camisetas 3D): gorras, tazas, termos, regalos, etc. */
+  products?: GeneralProduct[];
   stockEntries?: StockEntry[];
   /** dispositivo que hizo la última escritura y cuándo */
   _by?: string;
@@ -256,6 +290,14 @@ export interface CartLine {
   offsetX?: number;
   offsetY?: number;
   workType?: string;
+  /** Producto general (no camisa de matriz) */
+  isGeneralProduct?: boolean;
+  productId?: string | null;
+  productName?: string;
+  productCategory?: string;
+  productCode?: string;
+  productVariant?: string;
+  unitCost?: Cents | null;
 }
 
 export type SyncStatus = 'local' | 'connecting' | 'live' | 'syncing' | 'offline' | 'error';

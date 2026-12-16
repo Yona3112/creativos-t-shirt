@@ -1,5 +1,5 @@
 import type { AppState, Color, Order, Settings, StockEntry } from './types';
-import { activeBrands, brandColors, computeStock, lowColorStockList, negativeStockList, parseVKey, vkey } from './inventory';
+import { activeBrands, activeProducts, brandColors, computeStock, lowColorStockList, negativeStockList, parseVKey, vkey } from './inventory';
 import { money } from './money';
 import { folioLabel } from './ids';
 import { dayKey, fmtDateTime } from './time';
@@ -263,6 +263,8 @@ export function printInventoryReport(
   const negativeVariants = negativeStockList(state, info);
   const readyMade = (state.readyMadeStock || []).filter((r) => !r.deleted && r.qty > 0);
   const readyMadeTotal = readyMade.reduce((s, r) => s + r.qty, 0);
+  const generalProducts = activeProducts(state);
+  const generalProductsUnits = generalProducts.reduce((s, p) => s + Math.max(0, p.stock), 0);
 
   const negativeHtml =
     negativeVariants.length > 0
@@ -372,6 +374,49 @@ export function printInventoryReport(
   `
       : '';
 
+  const generalProductsHtml =
+    generalProducts.length > 0
+      ? `
+    <h2>🎁 Otros Productos (Inventario General · ${generalProducts.length} refs · ${generalProductsUnits} uds)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>SKU</th>
+          <th>Categoría</th>
+          <th>Producto</th>
+          <th class="center">Variante</th>
+          <th class="right">Precio</th>
+          <th class="right">Stock</th>
+          <th class="center">Estado</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${generalProducts
+          .map((p) => {
+            const pBadge =
+              p.stock <= 0
+                ? `<span class="badge badge-unpaid">Agotado (${p.stock})</span>`
+                : p.stock <= (p.minStock || 5)
+                  ? `<span class="badge badge-low">⚠️ Bajo (${p.stock})</span>`
+                  : `<span class="badge badge-paid">✓ Disponible</span>`;
+            return `
+          <tr>
+            <td style="font-family:monospace;font-size:11px;">${esc(p.code)}</td>
+            <td class="bold">${esc(p.category)}</td>
+            <td class="bold">${esc(p.name)}</td>
+            <td class="center"><span class="badge-size">${esc(p.variant || 'ÚNICA')}</span></td>
+            <td class="right">${esc(money(p.price))}</td>
+            <td class="right bold" style="${p.stock <= 0 ? 'color:#b91c1c;' : ''}">${p.stock}</td>
+            <td class="center">${pBadge}</td>
+          </tr>
+        `;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `
+      : '';
+
   const bodyHtml = `
     <div class="header">
       <div>
@@ -399,8 +444,9 @@ export function printInventoryReport(
         <div class="val" style="color:#4338ca;">${readyMadeTotal} uds</div>
       </div>
       <div class="kpi">
-        <div class="lbl">Marcas Activas</div>
-        <div class="val">${brands.length}</div>
+        <div class="lbl">${generalProducts.length > 0 ? 'Otros Productos' : 'Marcas Activas'}</div>
+        <div class="val">${generalProducts.length > 0 ? `${generalProductsUnits} uds` : brands.length}</div>
+        ${generalProducts.length > 0 ? `<div class="sub">${generalProducts.length} refs · ${brands.length} marcas</div>` : ''}
       </div>
     </div>
 
@@ -432,6 +478,7 @@ export function printInventoryReport(
     </table>
 
     ${readyMadeHtml}
+    ${generalProductsHtml}
   `;
 
   openPrintDocument(`Inventario - ${settings.storeName}`, bodyHtml);
@@ -582,12 +629,16 @@ export function printDailyOrdersReport(
 
       for (const it of o.items) {
         totalUnits += it.qty;
-        const itemDesign = it.designName
-          ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-          : fallbackOrderDesign;
+        const isGenProd = Boolean(it.isGeneralProduct || it.productId);
+        const itemDesign = isGenProd
+          ? `🎁 ${it.sku ? `[${it.sku}] ` : ''}${it.colorName}`
+          : it.designName
+            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
+            : fallbackOrderDesign;
         const itemPlace = it.placement || o.placement;
-        const placementLabel =
-          it.designName || it.photoId || o.photoId
+        const placementLabel = isGenProd
+          ? 'Producto'
+          : it.designName || it.photoId || o.photoId
             ? itemPlace === 'back'
               ? 'Espalda'
               : itemPlace === 'pocket'
@@ -597,10 +648,10 @@ export function printDailyOrdersReport(
         const thumbSrc = lookupPhotoSrc({
           photoId: it.photoId,
           photoUrl: it.photoUrl,
-          designId: it.designId || o.designId,
-          designCode: it.designCode || o.designCode,
-          designName: it.designName || o.designName,
-          orderPhotoId: it.designName || it.photoId ? o.photoId : null
+          designId: isGenProd ? null : it.designId || o.designId,
+          designCode: isGenProd ? null : it.designCode || o.designCode,
+          designName: isGenProd ? null : it.designName || o.designName,
+          orderPhotoId: isGenProd ? null : it.designName || it.photoId ? o.photoId : null
         });
 
         const pKey = `${it.brandName}|${it.colorName}|${it.size}|${itemDesign}|${placementLabel}`;
@@ -615,7 +666,7 @@ export function printDailyOrdersReport(
             colorHex: it.colorHex,
             size: it.size,
             designLabel: itemDesign,
-            workType: o.workType,
+            workType: isGenProd ? 'Productos / Tienda' : o.workType,
             placementLabel,
             thumbSrc,
             qty: it.qty
@@ -644,35 +695,47 @@ export function printDailyOrdersReport(
 
       const itemsHtml = o.items
         .map((it) => {
-          const itemImg = lookupPhotoSrc({
-            photoId: it.photoId,
-            photoUrl: it.photoUrl,
-            designId: it.designId || o.designId,
-            designCode: it.designCode || o.designCode,
-            designName: it.designName || o.designName,
-            orderPhotoId: o.photoId
-          }) || (o.photoId || o.designName ? orderFallbackImg : null);
+          const isGenProd = Boolean(it.isGeneralProduct || it.productId);
+          const itemImg = isGenProd
+            ? lookupPhotoSrc({
+                photoId: it.photoId,
+                photoUrl: it.photoUrl
+              })
+            : lookupPhotoSrc({
+                photoId: it.photoId,
+                photoUrl: it.photoUrl,
+                designId: it.designId || o.designId,
+                designCode: it.designCode || o.designCode,
+                designName: it.designName || o.designName,
+                orderPhotoId: o.photoId
+              }) || (o.photoId || o.designName ? orderFallbackImg : null);
 
-          const hasPrint = Boolean(it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId);
-          const itemDesignLabel = it.designName
-            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-            : hasPrint
-            ? o.designName
-              ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
-              : 'Diseño Personalizado'
-            : 'Camisa Lisa (Sin estampado)';
+          const hasPrint =
+            !isGenProd &&
+            Boolean(it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId);
+          const itemDesignLabel = isGenProd
+            ? `${it.sku ? `[${it.sku}] ` : ''}${it.colorName}`
+            : it.designName
+              ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
+              : hasPrint
+                ? o.designName
+                  ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
+                  : 'Diseño Personalizado'
+                : 'Camisa Lisa (Sin estampado)';
           const rawPlace = it.placement || o.placement;
-          const placeLabel = hasPrint
-            ? rawPlace === 'back'
-              ? 'Espalda'
-              : rawPlace === 'pocket'
-              ? 'Bolsillo'
-              : 'Frente'
-            : 'Sin diseño';
+          const placeLabel = isGenProd
+            ? '🎁 Producto'
+            : hasPrint
+              ? rawPlace === 'back'
+                ? 'Espalda'
+                : rawPlace === 'pocket'
+                ? 'Bolsillo'
+                : 'Frente'
+              : 'Sin diseño';
 
           const thumbHtml = itemImg
-            ? `<div class="thumb-frame" style="background:${esc(it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
-            : `<div class="thumb-frame thumb-plain" style="background:${esc(it.colorHex || '#f1f5f9')}"><span>${hasPrint ? '🎨' : '👕'}</span></div>`;
+            ? `<div class="thumb-frame" style="background:${esc(isGenProd ? '#f8fafc' : it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
+            : `<div class="thumb-frame thumb-plain" style="background:${esc(isGenProd ? '#f1f5f9' : it.colorHex || '#f1f5f9')}"><span>${isGenProd ? '🎁' : hasPrint ? '🎨' : '👕'}</span></div>`;
 
           return `
             <div class="item-row">

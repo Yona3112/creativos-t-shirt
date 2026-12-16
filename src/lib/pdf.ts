@@ -269,6 +269,7 @@ export interface CatalogOrderCardItem {
   designCode?: string | null;
   designUrl?: string | null;
   placement?: string;
+  isGeneralProduct?: boolean;
 }
 
 export interface CatalogOrderCardInput {
@@ -285,6 +286,7 @@ export interface CatalogOrderCardInput {
   designCode?: string | null;
   designUrl?: string | null;
   placement?: string;
+  isGeneralProduct?: boolean;
   customerName?: string;
   customerPhone?: string;
   customerAddress?: string;
@@ -367,7 +369,7 @@ export async function renderCatalogOrderCardCanvas(
   ctx.fillText(fmtDate(Date.now()), W - 56, 76);
   ctx.fillStyle = '#E2E8F0';
   ctx.fillText(
-    multiItems ? `${input.qty} prendas` : money(input.unitPrice),
+    multiItems ? `${input.qty} artículos` : money(input.unitPrice),
     W - 56,
     106
   );
@@ -377,6 +379,7 @@ export async function renderCatalogOrderCardCanvas(
     let rowY = 160;
     for (let idx = 0; idx < visibleRows.length; idx++) {
       const it = visibleRows[idx];
+      const isGen = Boolean(it.isGeneralProduct);
       ctx.fillStyle = '#F8FAFC';
       roundRect(56, rowY, W - 112, 136, 18);
       ctx.fill();
@@ -388,7 +391,7 @@ export async function renderCatalogOrderCardCanvas(
       const tx = 66;
       const ty = rowY + 8;
       const ts = 120;
-      ctx.fillStyle = it.colorHex || '#1A1A1C';
+      ctx.fillStyle = isGen ? '#F1F5F9' : it.colorHex || '#1A1A1C';
       roundRect(tx, ty, ts, ts, 14);
       ctx.fill();
       ctx.strokeStyle = '#CBD5E1';
@@ -407,14 +410,16 @@ export async function renderCatalogOrderCardCanvas(
         ctx.fillStyle = '#94A3B8';
         ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('LISA', tx + ts / 2, ty + ts / 2 + 4);
+        ctx.fillText(isGen ? 'PRODUCTO' : 'LISA', tx + ts / 2, ty + ts / 2 + 4);
         ctx.textAlign = 'left';
       }
 
-      const sideText = it.designUrl ? (it.placement === 'back' ? 'ESPALDA' : 'FRENTE') : 'LISA';
-      const titleLine = it.designName
-        ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-        : 'Camisa Lisa';
+      const sideText = isGen ? 'PRODUCTO' : it.designUrl ? (it.placement === 'back' ? 'ESPALDA' : 'FRENTE') : 'LISA';
+      const titleLine = isGen
+        ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.colorName || it.designName || 'Producto'}`
+        : it.designName
+          ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
+          : 'Camisa Lisa';
       const mx = 202;
       ctx.fillStyle = '#0F172A';
       ctx.font = 'bold 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -422,16 +427,28 @@ export async function renderCatalogOrderCardCanvas(
 
       ctx.fillStyle = '#475569';
       ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText(`${it.colorName} · Talla ${it.size}`, mx, rowY + 60);
+      ctx.fillText(
+        isGen
+          ? `${it.brandName}${it.size && it.size !== 'ÚNICA' ? ` · ${it.size}` : ''}`
+          : `${it.colorName} · Talla ${it.size}`,
+        mx,
+        rowY + 60
+      );
 
-      // Píldora clara de ubicación para Taller
-      ctx.fillStyle = it.designUrl ? (it.placement === 'back' ? '#1D4ED8' : '#B45309') : '#E2E8F0';
+      // Píldora clara de ubicación para Taller o Producto
+      ctx.fillStyle = isGen
+        ? '#0F172A'
+        : it.designUrl
+          ? it.placement === 'back'
+            ? '#1D4ED8'
+            : '#B45309'
+          : '#E2E8F0';
       roundRect(mx, rowY + 76, 134, 30, 9);
       ctx.fill();
-      ctx.fillStyle = it.designUrl ? '#FFFFFF' : '#475569';
+      ctx.fillStyle = isGen || it.designUrl ? '#FFFFFF' : '#475569';
       ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(it.designUrl ? `📍 ${sideText}` : 'SIN DISEÑO', mx + 67, rowY + 96);
+      ctx.fillText(isGen ? '🎁 PRODUCTO' : it.designUrl ? `📍 ${sideText}` : 'SIN DISEÑO', mx + 67, rowY + 96);
       ctx.textAlign = 'left';
 
       // Píldora cantidad + subtotal derecha
@@ -451,17 +468,18 @@ export async function renderCatalogOrderCardCanvas(
       ctx.fillStyle = '#475569';
       ctx.font = 'bold 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(`+ ${extraRows} prenda(s) adicional(es) en el detalle de WhatsApp`, W / 2, rowY + 14);
+      ctx.fillText(`+ ${extraRows} artículo(s) adicional(es) en el detalle de WhatsApp`, W / 2, rowY + 14);
       ctx.textAlign = 'left';
     }
   } else {
-    // Sección de Vista Previa única (Fotito del Diseño sobre el color de camisa)
+    const isGenSingle = Boolean(input.isGeneralProduct);
+    // Sección de Vista Previa única (Fotito del Diseño o Producto)
     const boxX = 56;
     const boxY = 160;
     const boxW = 280;
     const boxH = 280;
 
-    ctx.fillStyle = input.colorHex || '#1A1A1C';
+    ctx.fillStyle = isGenSingle ? '#F1F5F9' : input.colorHex || '#1A1A1C';
     roundRect(boxX, boxY, boxW, boxH, 24);
     ctx.fill();
     ctx.lineWidth = 2;
@@ -485,22 +503,24 @@ export async function renderCatalogOrderCardCanvas(
       ctx.fillStyle = '#94A3B8';
       ctx.font = 'bold 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('CAMISA LISA', boxX + boxW / 2, boxY + boxH / 2 + 6);
+      ctx.fillText(isGenSingle ? 'PRODUCTO' : 'CAMISA LISA', boxX + boxW / 2, boxY + boxH / 2 + 6);
       ctx.textAlign = 'left';
     }
 
-    // Etiqueta sobre la fotito indicando el lado
+    // Etiqueta sobre la fotito indicando el lado o producto
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
     roundRect(boxX + 14, boxY + boxH - 42, boxW - 28, 30, 10);
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
     ctx.font = 'bold 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
-    const sideText = input.designUrl
-      ? input.placement === 'back'
-        ? 'ESPALDA'
-        : 'FRENTE'
-      : 'SIN DISEÑO';
+    const sideText = isGenSingle
+      ? 'PRODUCTO DE TIENDA'
+      : input.designUrl
+        ? input.placement === 'back'
+          ? 'ESPALDA'
+          : 'FRENTE'
+        : 'SIN DISEÑO';
     ctx.fillText(sideText, boxX + boxW / 2, boxY + boxH - 22);
     ctx.textAlign = 'left';
 
@@ -508,14 +528,18 @@ export async function renderCatalogOrderCardCanvas(
     const rightX = 364;
     let ry = 182;
 
-    // Píldora gigante de TALLA y CANTIDAD
+    // Píldora gigante de TALLA/VARIANTE y CANTIDAD
     ctx.fillStyle = '#0F172A';
     roundRect(rightX, ry - 22, 140, 56, 14);
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.font = 'bold 22px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`TALLA ${input.size}`, rightX + 70, ry + 14);
+    ctx.fillText(
+      isGenSingle ? (input.size || 'ÚNICA').slice(0, 10) : `TALLA ${input.size}`,
+      rightX + 70,
+      ry + 14
+    );
 
     ctx.fillStyle = '#EFF6FF';
     roundRect(rightX + 152, ry - 22, 148, 56, 14);
@@ -528,20 +552,22 @@ export async function renderCatalogOrderCardCanvas(
     ry += 66;
     ctx.fillStyle = '#64748B';
     ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillText('COLOR Y MARCA', rightX, ry);
+    ctx.fillText(isGenSingle ? 'PRODUCTO Y CATEGORÍA' : 'COLOR Y MARCA', rightX, ry);
 
     ry += 26;
-    ctx.beginPath();
-    ctx.arc(rightX + 12, ry - 7, 11, 0, Math.PI * 2);
-    ctx.fillStyle = input.colorHex || '#1A1A1C';
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#94A3B8';
-    ctx.stroke();
+    if (!isGenSingle) {
+      ctx.beginPath();
+      ctx.arc(rightX + 12, ry - 7, 11, 0, Math.PI * 2);
+      ctx.fillStyle = input.colorHex || '#1A1A1C';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.stroke();
+    }
 
     ctx.fillStyle = '#0F172A';
     ctx.font = 'bold 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillText(`${input.colorName}`, rightX + 32, ry);
+    ctx.fillText(`${input.colorName}`, isGenSingle ? rightX : rightX + 32, ry);
 
     ry += 24;
     ctx.fillStyle = '#475569';
@@ -551,14 +577,16 @@ export async function renderCatalogOrderCardCanvas(
     ry += 38;
     ctx.fillStyle = '#64748B';
     ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillText('DISEÑO SOLICITADO', rightX, ry);
+    ctx.fillText(isGenSingle ? 'CÓDIGO / REFERENCIA' : 'DISEÑO SOLICITADO', rightX, ry);
 
     ry += 24;
     ctx.fillStyle = '#0F172A';
     ctx.font = 'bold 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    const designTitle = input.designUrl
-      ? `${input.designCode ? `[${input.designCode}] ` : ''}${input.designName || 'Diseño'}`
-      : 'Camisa Lisa (Sin diseño)';
+    const designTitle = isGenSingle
+      ? `${input.designCode ? `[${input.designCode}] ` : ''}${input.designName || input.colorName}`
+      : input.designUrl
+        ? `${input.designCode ? `[${input.designCode}] ` : ''}${input.designName || 'Diseño'}`
+        : 'Camisa Lisa (Sin diseño)';
     for (const ln of wrapText(designTitle, 26).slice(0, 2)) {
       ctx.fillText(ln, rightX, ry);
       ry += 22;
@@ -1007,10 +1035,13 @@ export async function buildWorkshopOrdersPdfFile(
           catalogDesigns
         ) || (o.photoId || o.designName ? orderFallbackImg : null);
 
+      const isGenProd = Boolean(it.isGeneralProduct || it.productId);
       const loadedImg = await getDecoded(itemImgSrc);
-      const hasPrint = Boolean(
-        it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId
-      );
+      const hasPrint =
+        !isGenProd &&
+        Boolean(
+          it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId
+        );
 
       if (loadedImg) {
         const pad = 10;
@@ -1023,39 +1054,51 @@ export async function buildWorkshopOrdersPdfFile(
         ctx.fillStyle = '#94A3B8';
         ctx.font = `700 10px ${FONT}`;
         ctx.textAlign = 'center';
-        ctx.fillText(hasPrint ? 'DISEÑO' : 'LISA', tx + thumbSize / 2, ty + thumbSize / 2 + 4);
+        ctx.fillText(isGenProd ? 'PRODUCTO' : hasPrint ? 'DISEÑO' : 'LISA', tx + thumbSize / 2, ty + thumbSize / 2 + 4);
         ctx.textAlign = 'left';
       }
 
-      // Meta de prenda
+      // Meta de prenda / producto
       const mx = tx + thumbSize + 16;
-      ctx.beginPath();
-      ctx.arc(mx + 8, y + 36, 8, 0, Math.PI * 2);
-      ctx.fillStyle = it.colorHex || '#111827';
-      ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = '#64748B';
-      ctx.stroke();
+      if (!isGenProd) {
+        ctx.beginPath();
+        ctx.arc(mx + 8, y + 36, 8, 0, Math.PI * 2);
+        ctx.fillStyle = it.colorHex || '#111827';
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#64748B';
+        ctx.stroke();
+      }
 
       ctx.fillStyle = '#0F172A';
       ctx.font = `800 17px ${FONT}`;
-      ctx.fillText(`${it.brandName} · ${it.colorName}`, mx + 22, y + 42);
+      ctx.fillText(
+        isGenProd
+          ? `🎁 ${it.productCategory || it.brandName || 'Producto'} · ${it.colorName}`
+          : `${it.brandName} · ${it.colorName}`,
+        isGenProd ? mx : mx + 22,
+        y + 42
+      );
 
-      const designTitle = it.designName
-        ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-        : hasPrint
-        ? o.designName
-          ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
-          : 'Diseño Personalizado'
-        : 'Camisa Lisa (Sin estampado)';
+      const designTitle = isGenProd
+        ? `${it.sku ? `[${it.sku}] ` : ''}Producto de tienda (empaque)`
+        : it.designName
+          ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
+          : hasPrint
+            ? o.designName
+              ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
+              : 'Diseño Personalizado'
+            : 'Camisa Lisa (Sin estampado)';
       const rawPlace = it.placement || o.placement;
-      const sideLabel = hasPrint
-        ? rawPlace === 'back'
-          ? '📍 ESPALDA (ATRÁS)'
-          : rawPlace === 'pocket'
-          ? '📍 BOLSILLO'
-          : '📍 FRENTE (PECHO)'
-        : 'SIN ESTAMPADO (LISA)';
+      const sideLabel = isGenProd
+        ? `🎁 ${(it.productCategory || it.brandName || 'PRODUCTO').toUpperCase().slice(0, 14)}`
+        : hasPrint
+          ? rawPlace === 'back'
+            ? '📍 ESPALDA (ATRÁS)'
+            : rawPlace === 'pocket'
+              ? '📍 BOLSILLO'
+              : '📍 FRENTE (PECHO)'
+          : 'SIN ESTAMPADO (LISA)';
 
       ctx.fillStyle = '#334155';
       ctx.font = `700 15px ${FONT}`;
@@ -1066,17 +1109,19 @@ export async function buildWorkshopOrdersPdfFile(
         dy += 22;
       }
 
-      const sideColorBg = hasPrint
-        ? rawPlace === 'back'
-          ? '#1D4ED8'
-          : rawPlace === 'pocket'
-          ? '#0F766E'
-          : '#B45309'
-        : '#E2E8F0';
+      const sideColorBg = isGenProd
+        ? '#0F172A'
+        : hasPrint
+          ? rawPlace === 'back'
+            ? '#1D4ED8'
+            : rawPlace === 'pocket'
+              ? '#0F766E'
+              : '#B45309'
+          : '#E2E8F0';
       ctx.fillStyle = sideColorBg;
       drawRoundedRect(ctx, mx, y + 124, 210, 38, 10);
       ctx.fill();
-      ctx.fillStyle = hasPrint ? '#FFFFFF' : '#475569';
+      ctx.fillStyle = isGenProd || hasPrint ? '#FFFFFF' : '#475569';
       ctx.font = `900 15px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.fillText(sideLabel, mx + 105, y + 148);

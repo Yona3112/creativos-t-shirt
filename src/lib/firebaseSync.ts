@@ -319,6 +319,9 @@ export class FirebaseSyncEngine {
     const catalogPhotoIds = (state.catalogDesigns || [])
       .filter((d) => !d.deleted && d.photoId)
       .map((d) => d.photoId);
+    const productPhotoIds = (state.products || [])
+      .filter((p) => !p.deleted && p.photoId)
+      .map((p) => p.photoId as string);
     const orderPhotoIds = (state.orders || [])
       .filter((o) => !o.deleted)
       .sort((a, b) => b.createdAt - a.createdAt)
@@ -331,14 +334,14 @@ export class FirebaseSyncEngine {
       .filter((id): id is string => Boolean(id));
 
     const catalogWebIds = catalogPhotoIds.map(webPreviewPhotoId);
-    const checkIds = Array.from(new Set([...catalogPhotoIds, ...catalogWebIds, ...orderPhotoIds])).filter(
-      (id) => !this.verifiedRemotePhotos.has(id)
-    );
+    const checkIds = Array.from(
+      new Set([...catalogPhotoIds, ...catalogWebIds, ...productPhotoIds, ...orderPhotoIds])
+    ).filter((id) => !this.verifiedRemotePhotos.has(id));
     if (!checkIds.length) return;
 
     // Comprobar en lotes cuáles faltan realmente en Firestore (evita resubir megabytes en cada clic)
     const remoteExists = new Set<string>(
-      [...catalogPhotoIds, ...catalogWebIds, ...orderPhotoIds].filter((id) =>
+      [...catalogPhotoIds, ...catalogWebIds, ...productPhotoIds, ...orderPhotoIds].filter((id) =>
         this.verifiedRemotePhotos.has(id)
       )
     );
@@ -359,7 +362,7 @@ export class FirebaseSyncEngine {
       }
     }
 
-    const masterIds = Array.from(new Set([...catalogPhotoIds, ...orderPhotoIds]));
+    const masterIds = Array.from(new Set([...catalogPhotoIds, ...productPhotoIds, ...orderPhotoIds]));
     for (const id of masterIds) {
       if (remoteExists.has(id)) continue;
       try {
@@ -413,7 +416,10 @@ export class FirebaseSyncEngine {
     const catalogPhotos = (state.catalogDesigns || [])
       .filter((d) => d.photoId && !d.deleted)
       .map((d) => d.photoId);
-    const wanted = Array.from(new Set([...catalogPhotos, ...orderPhotos]));
+    const productPhotos = (state.products || [])
+      .filter((p) => p.photoId && !p.deleted)
+      .map((p) => p.photoId as string);
+    const wanted = Array.from(new Set([...catalogPhotos, ...productPhotos, ...orderPhotos]));
     if (!wanted.length) return;
 
     const existingRows = await db.photos.where('id').anyOf(wanted).toArray();

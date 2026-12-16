@@ -16,6 +16,12 @@ function resolveOrderItemDesign(
   hasAnyItemDesign: boolean,
   catalogMap: Map<string, CatalogDesign>
 ): { code: string; name: string } {
+  if (it.isGeneralProduct || it.productId) {
+    const code = (it.sku || it.designCode || 'PRD').trim();
+    const cat = (it.productCategory || it.brandName || '').trim();
+    const name = `🎁 ${it.colorName || it.designName || 'Producto'}${cat ? ` (${cat})` : ''}`;
+    return { code, name };
+  }
   const itemHasOwn = Boolean(it.designId || it.designCode || it.designName || it.photoId);
   if (itemHasOwn) {
     const cat = it.designId ? catalogMap.get(it.designId) : undefined;
@@ -117,6 +123,7 @@ export default function Reports() {
     >();
 
     const brandCostMap = new Map(state.brands.map((b) => [b.id, b.cost || 0]));
+    const productCostMap = new Map((state.products || []).map((p) => [p.id, p.cost || 0]));
 
     for (const o of orders) {
       total += o.total;
@@ -142,7 +149,12 @@ export default function Reports() {
       for (const it of o.items) {
         units += it.qty;
         const lineRev = it.qty * it.unitPrice;
-        const unitCost = brandCostMap.get(it.brandId) || 0;
+        const unitCost =
+          it.unitCost !== null && it.unitCost !== undefined
+            ? it.unitCost
+            : it.productId
+              ? productCostMap.get(it.productId) || 0
+              : brandCostMap.get(it.brandId) || 0;
         garmentCostTotal += it.qty * unitCost;
         bySize.set(it.size, (bySize.get(it.size) || 0) + it.qty);
         byBrand.set(it.brandName, (byBrand.get(it.brandName) || 0) + it.qty);
@@ -189,10 +201,11 @@ export default function Reports() {
       byDesign: Array.from(byDesign.values()).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue),
       byPaymentMethod: Array.from(byPaymentMethod.values()).sort((a, b) => b.collected - a.collected || b.total - a.total)
     };
-  }, [orders, catalogMap, state.brands]);
+  }, [orders, catalogMap, state.brands, state.products]);
 
   const exportCsv = () => {
     const brandCostMap = new Map(state.brands.map((b) => [b.id, b.cost || 0]));
+    const productCostMap = new Map((state.products || []).map((p) => [p.id, p.cost || 0]));
     const rows: (string | number)[][] = [
       [
         'Folio',
@@ -203,13 +216,13 @@ export default function Reports() {
         'Código Diseño',
         'Nombre Diseño / Estilo',
         'Trabajo',
-        'Marca',
-        'Color',
-        'Talla',
+        'Marca / Categoría',
+        'Color / Producto',
+        'Talla / Variante',
         'Cantidad',
         'Precio Unitario (L)',
         'Subtotal Línea (L)',
-        'Costo Camisas (L)',
+        'Costo Mercadería (L)',
         'Envío Pedido (L)',
         'Total Pedido (L)',
         'Anticipo (L)',
@@ -225,7 +238,13 @@ export default function Reports() {
       );
       for (const it of o.items) {
         const resolved = resolveOrderItemDesign(o, it, hasAnyItemDesign, catalogMap);
-        const lineCost = it.qty * (brandCostMap.get(it.brandId) || 0);
+        const unitCost =
+          it.unitCost !== null && it.unitCost !== undefined
+            ? it.unitCost
+            : it.productId
+              ? productCostMap.get(it.productId) || 0
+              : brandCostMap.get(it.brandId) || 0;
+        const lineCost = it.qty * unitCost;
         rows.push([
           folioLabel(o.folio),
           fmtDateTime(o.createdAt),

@@ -476,6 +476,21 @@ export function normalize(s: Partial<AppState> | null | undefined): AppState {
         : []
     }));
 
+  const cleanProducts = (Array.isArray(s.products) ? s.products : [])
+    .filter(Boolean)
+    .map((p) => ({
+      ...p,
+      code: (p.code || '').trim().toUpperCase(),
+      name: (p.name || 'Producto').trim(),
+      category: (p.category || 'Otros').trim() || 'Otros',
+      variant: (p.variant || '').trim() || undefined,
+      price: Math.max(0, Math.round(Number(p.price) || 0)),
+      cost: Math.max(0, Math.round(Number(p.cost) || 0)),
+      stock: Math.trunc(Number(p.stock) || 0),
+      minStock: Math.max(1, Math.trunc(Number(p.minStock) || 5)),
+      showInCatalog: Boolean(p.showInCatalog)
+    }));
+
   return {
     version: 1,
     settings,
@@ -490,6 +505,7 @@ export function normalize(s: Partial<AppState> | null | undefined): AppState {
     ),
     catalogDesigns: cleanDesigns,
     readyMadeStock: rawReadyMade,
+    products: cleanProducts,
     stockEntries,
     _by: s._by,
     _at: s._at
@@ -616,6 +632,7 @@ export function mergeStates(local: AppState, remote: AppState): AppState {
     ),
     catalogDesigns: mergeEntities(local.catalogDesigns || [], remote.catalogDesigns || []),
     readyMadeStock,
+    products: mergeEntities(local.products || [], remote.products || []),
     stockEntries,
     _by: local._by,
     _at: Math.max(local._at || 0, remote._at || 0)
@@ -634,6 +651,7 @@ export function contentSignature(s: AppState): string {
     movements: byId(s.movements),
     catalogDesigns: byId(s.catalogDesigns || []),
     readyMadeStock: byId(s.readyMadeStock || []),
+    products: byId(s.products || []),
     stockEntries: byId(s.stockEntries || [])
   });
 }

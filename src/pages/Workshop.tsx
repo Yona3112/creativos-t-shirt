@@ -378,6 +378,56 @@ function WorkshopItemRow({
     toast(`Descargando PNG original HD (${filename})`, 'ok');
   };
 
+  const isGenProd = Boolean(item.isGeneralProduct || item.productId);
+
+  if (isGenProd) {
+    return (
+      <li className="flex items-center justify-between gap-3 px-3 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {photo ? (
+            <button
+              type="button"
+              onClick={() => onZoom(photo)}
+              className="group relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-sm transition hover:scale-105"
+              title="Toca para ver foto del producto"
+            >
+              <img src={photo} alt={item.colorName} className="h-full w-full object-cover" />
+            </button>
+          ) : (
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-2xl shadow-inner">
+              🎁
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                🎁 {item.productCategory || item.brandName || 'Producto'}
+              </span>
+              <span className="truncate font-extrabold text-slate-900">
+                {item.colorName}
+              </span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+              {item.sku && (
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                  {item.sku}
+                </span>
+              )}
+              <span className="font-medium text-slate-500">
+                Producto de tienda (alistar para empaque)
+              </span>
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <span className="rounded-xl bg-white px-3.5 py-1.5 text-base font-extrabold text-slate-900 shadow-sm ring-1 ring-slate-200">
+            {item.size && item.size !== 'ÚNICA' ? `${item.size} × ${item.qty}` : `${item.qty} uds`}
+          </span>
+        </div>
+      </li>
+    );
+  }
+
   return (
     <li className="flex items-center justify-between gap-3 px-3 py-3">
       <div className="flex min-w-0 items-center gap-3">

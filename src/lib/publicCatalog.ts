@@ -157,6 +157,18 @@ export function buildThemeShareUrl(originAndPath: string, campaign?: string | nu
   return `${base}/${slug}`;
 }
 
+export interface SharedCatalogProduct {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  variant?: string;
+  price: number;
+  stock: number;
+  photoId?: string | null;
+  notes?: string;
+}
+
 export interface SharedCatalogPayload {
   storeName: string;
   storePhone: string;
@@ -183,6 +195,8 @@ export interface SharedCatalogPayload {
   /** True cuando el cliente abrió un link dedicado a una temática específica */
   lockedCampaign?: boolean;
   designs?: SharedCatalogDesignRef[];
+  /** Otros productos habilitados por el admin con showInCatalog: true (nunca incluyen costos ni tocan Camisas 3D) */
+  products?: SharedCatalogProduct[];
   /** Disponibilidad por `${colorId}|${talla}` (solo cantidades, sin costos). */
   stock?: Record<string, number>;
   /** Formas de pago disponibles en el catálogo público */
@@ -215,6 +229,9 @@ export interface CustomerWebOrderItem {
   designThumb?: string | null;
   placement?: DecalPlacement;
   scale?: number;
+  isGeneralProduct?: boolean;
+  productId?: string | null;
+  productCategory?: string | null;
 }
 
 export interface CustomerWebOrderPayload {
@@ -347,6 +364,21 @@ export function buildPublicCatalog(state: AppState): SharedCatalogPayload {
     ])
   );
 
+  const publicProducts: SharedCatalogProduct[] = (state.products || [])
+    .filter((p) => p && !p.deleted && p.showInCatalog)
+    .map((p) => ({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      category: p.category,
+      variant: p.variant,
+      price: p.price,
+      stock: Math.max(0, p.stock || 0),
+      photoId: p.photoId || null,
+      notes: p.notes || ''
+    }))
+    .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+
   return {
     storeName: st.storeName,
     storePhone: st.storePhone,
@@ -372,6 +404,7 @@ export function buildPublicCatalog(state: AppState): SharedCatalogPayload {
         : [...DEFAULT_CAMPAIGNS],
     activeCampaign: 'all',
     designs,
+    products: publicProducts,
     stock: stockMap,
     paymentMethods: mergedPaymentMethods
   };
@@ -411,7 +444,7 @@ export function sanitizeWebOrder(raw: unknown): CustomerWebOrderPayload | null {
           colorId: str(i.colorId, 80) || undefined,
           colorName: str(i.colorName, 60),
           colorHex: /^#[0-9A-Fa-f]{6}$/.test(str(i.colorHex, 7)) ? str(i.colorHex, 7) : '#999999',
-          size: str(i.size, 8) || 'M',
+          size: str(i.size, 24) || 'M',
           qty: Math.round(num(i.qty, 1, 500, 1)),
           unitPrice: Math.round(num(i.unitPrice, 0, 10_000_000, 0)),
           designId: str(i.designId, 60) || null,
@@ -420,7 +453,10 @@ export function sanitizeWebOrder(raw: unknown): CustomerWebOrderPayload | null {
           photoId: str(i.photoId, 60) || null,
           designThumb: iThumb,
           placement: iPlacement,
-          scale: num(i.scale, 0.3, 4, 2.0)
+          scale: num(i.scale, 0.3, 4, 2.0),
+          isGeneralProduct: Boolean(i.isGeneralProduct || i.productId),
+          productId: str(i.productId, 60) || null,
+          productCategory: str(i.productCategory, 60) || null
         } as CustomerWebOrderItem;
       }).filter((x): x is CustomerWebOrderItem => Boolean(x))
     : undefined;

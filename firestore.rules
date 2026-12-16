@@ -78,6 +78,8 @@ service cloud.firestore {
              data.payload.movements is list &&
              (!('catalogDesigns' in data.payload) || data.payload.catalogDesigns is list) &&
              (!('readyMadeStock' in data.payload) || data.payload.readyMadeStock is list) &&
+             (!('products' in data.payload) || data.payload.products is list) &&
+             (!('stockEntries' in data.payload) || data.payload.stockEntries is list) &&
              (!('_by' in data.payload) || (data.payload._by is string && data.payload._by.size() <= 150)) &&
              (!('_at' in data.payload) || (data.payload._at is int || data.payload._at is float));
     }
