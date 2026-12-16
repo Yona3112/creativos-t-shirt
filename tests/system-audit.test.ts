@@ -42,6 +42,23 @@ import { createInitialState } from '../src/lib/seed';
 import { getState, replaceState, update } from '../src/lib/store';
 import { dayKey } from '../src/lib/time';
 import type { CartLine } from '../src/lib/types';
+import {
+  buildCode128Svg,
+  buildLabelTspl,
+  buildLabelZpl,
+  buildSampleTestOrder,
+  buildThermalLabelsHtml,
+  encodeCode128B
+} from '../src/lib/labelPrinter';
+import {
+  buildMcpHttpSnippet,
+  getMcpClientSettings,
+  rotateBrowserMcpToken
+} from '../src/lib/mcpConfig';
+import { buildLabel } from '../src/lib/pdf';
+import { isMobileTouchDevice } from '../src/lib/printEngine';
+// @ts-ignore - módulo ESM puro de Node para servidor MCP
+import { executeToolOnState, generateMcpToken, verifyMcpToken } from '../mcp/server.mjs';
 
 const BRAND_ID = 'b-bc';
 const COLOR_BLACK = 'c-bc-negro';
@@ -795,3 +812,137 @@ test('23. webPreviewPhotoId es idempotente, no colisiona con maestros y buildPub
   assert.equal(entry!.photoId, masterId);
   assert.equal(isWebPreviewPhotoId(entry!.photoId), false);
 });
+
+test('24. Impresora térmica de guías: Code 128-B ISO, ZPL II, TSPL y HTML 4x6 incluyen guía, COD y barras válidas', () => {
+  const st = getState();
+  const sample = buildSampleTestOrder(st.settings);
+
+  // Code 128-B: quietZone(10) + StartB(11) + N*11 + Checksum(11) + Stop(13) + quietZone(10)
+  const barcode = encodeCode128B('BX-TEST-11001');
+  assert.equal(barcode.value, 'BX-TEST-11001');
+  assert.equal(barcode.codes[0], 104); // Start B
+  assert.equal(barcode.codes[barcode.codes.length - 1], 106); // Stop
+  const expectedModules = 10 + 11 * (barcode.value.length + 2) + 13 + 10;
+  assert.equal(barcode.totalModules, expectedModules);
+
+  const svg = buildCode128Svg('BX-TEST-11001');
+  assert.ok(svg.includes('<svg') && svg.includes('<rect'));
+
+  const zpl = buildLabelZpl(sample, st.settings, '4x6', 2);
+  assert.ok(zpl.includes('^XA') && zpl.includes('^XZ'));
+  assert.ok(zpl.includes('^PW812') && zpl.includes('^LL1218'));
+  assert.ok(zpl.includes('^BCN,'));
+  assert.ok(zpl.includes('BX-TEST-11001'));
+  assert.ok(zpl.includes('COBRAR AL ENTREGAR'));
+  assert.ok(zpl.includes('^PQ2,0,1,Y'));
+
+  const tspl = buildLabelTspl(sample, st.settings, '4x6', 1);
+  assert.ok(tspl.includes('SIZE 100 mm, 150 mm'));
+  assert.ok(tspl.includes('BARCODE '));
+  assert.ok(tspl.includes('BX-TEST-11001'));
+  assert.ok(tspl.includes('PRINT 1,1'));
+
+  const html = buildThermalLabelsHtml([sample], st.settings, '4x6', 1);
+  assert.ok(html.includes('size: 4in 6in'));
+  assert.ok(html.includes('BX-TEST-11001'));
+  assert.ok(html.includes('COBRAR AL ENTREGAR (COD)'));
+
+  // Token MCP local
+  const mcp1 = getMcpClientSettings();
+  assert.ok(mcp1.token.startsWith('cgs_mcp_'));
+  const mcp2 = rotateBrowserMcpToken('https://mcp.creativos.hn/');
+  assert.notEqual(mcp1.token, mcp2.token);
+  assert.equal(mcp2.serverUrl, 'https://mcp.creativos.hn');
+  const snippet = buildMcpHttpSnippet(mcp2);
+  assert.ok(snippet.includes(`Bearer ${mcp2.token}`));
+  assert.ok(snippet.includes('https://mcp.creativos.hn/mcp'));
+});
+
+test('25. Servidor MCP 2.0: validación de Token Bearer y herramientas reales compatibles con movimientos y candados POS', () => {
+  const tok = generateMcpToken();
+  assert.ok(tok.startsWith('cgs_mcp_'));
+  assert.equal(verifyMcpToken(tok, tok), true);
+  assert.equal(verifyMcpToken('token_invalido', tok), false);
+  assert.equal(verifyMcpToken('', tok), false);
+
+  const st = structuredClone(getState());
+
+  // 1) Ingreso de inventario vía MCP crea lote ING-0001 y movimiento real
+  const adjRes = executeToolOnState(st, 'adjust_stock', {
+    colorName: 'Negro',
+    size: 'M',
+    deltaQty: 15,
+    reason: 'Lote MCP'
+  });
+  assert.equal(adjRes.mutated, true);
+  assert.equal(adjRes.result.folioIngreso, 'ING-0001');
+  assert.equal(adjRes.result.existenciaActual, 15);
+  assert.equal(computeStock(normalize(st)).stock.get(KEY_M), 15);
+
+  // 2) Crear pedido vía MCP descuenta stock por movimiento de venta y asigna folio #00011001
+  const ordRes = executeToolOnState(st, 'create_order', {
+    customerName: 'María López',
+    customerPhone: '99887766',
+    customerAddress: 'San Pedro Sula',
+    colorName: 'Negro',
+    size: 'M',
+    qty: 3,
+    isCustom: true,
+    designCodeOrName: 'RANCHO',
+    includeShipping: true,
+    paidInFull: false
+  });
+  assert.equal(ordRes.mutated, true);
+  assert.equal(ordRes.result.folio, 11001);
+  assert.equal(ordRes.result.estado, 'en_produccion');
+  assert.equal(computeStock(normalize(st)).stock.get(KEY_M), 12);
+
+  // 3) Candado POS: no permite marcar entregado sin número de guía
+  assert.throws(() => {
+    executeToolOnState(st, 'update_order_status', {
+      orderIdOrFolio: '11001',
+      newStatus: 'entregado'
+    });
+  }, /guía/i);
+
+  // 4) Registrar guía + marcar enviado y generar etiqueta térmica ZPL/TSPL desde MCP
+  const shipRes = executeToolOnState(st, 'update_order_status', {
+    orderIdOrFolio: '#00011001',
+    newStatus: 'enviado',
+    carrier: 'Boxful',
+    trackingNumber: 'BX-9001'
+  });
+  assert.equal(shipRes.result.nuevoEstado, 'enviado');
+  assert.equal(shipRes.result.numeroGuia, 'BX-9001');
+
+  const lblRes = executeToolOnState(st, 'generate_shipping_label', {
+    orderIdOrFolio: '11001',
+    format: 'both'
+  });
+  assert.ok(lblRes.result.zpl.includes('BX-9001'));
+  assert.ok(lblRes.result.tspl.includes('BX-9001'));
+
+  // 5) Cancelar vía MCP devuelve exactamente las 3 camisas al inventario (12 + 3 = 15)
+  executeToolOnState(st, 'update_order_status', {
+    orderIdOrFolio: '11001',
+    newStatus: 'cancelado'
+  });
+  assert.equal(computeStock(normalize(st)).stock.get(KEY_M), 15);
+});
+
+test('26. Motor de impresión y PDF 4x6: buildLabel genera PDF 1.4 válido y detección móvil no intercepta descargas en PC', async () => {
+  const st = getState();
+  const sample = buildSampleTestOrder(st.settings);
+  const pdfFile = await buildLabel(sample, st.settings);
+  assert.equal(pdfFile.name, 'guia-00011001.pdf');
+  assert.equal(pdfFile.type, 'application/pdf');
+  const txt = await pdfFile.text();
+  assert.ok(txt.startsWith('%PDF-1.4'));
+  assert.ok(txt.includes('/MediaBox [0 0 288 432]'));
+  assert.ok(txt.trimEnd().endsWith('%%EOF'));
+
+  // En entorno Node/PC sin User-Agent móvil no debe activar Web Share de escritorio
+  assert.equal(isMobileTouchDevice(), false);
+});
+
+

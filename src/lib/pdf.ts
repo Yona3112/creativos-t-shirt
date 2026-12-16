@@ -6,6 +6,7 @@ import { downloadBlob } from './csv';
 import { STATUS_LABEL } from './actions';
 import { getState } from './store';
 import { lookupOrderDesignThumb, resolveOrderPhotosMap } from './printReports';
+import { isMobileTouchDevice } from './printEngine';
 
 const WIN_ANSI_MAP: Record<number, number> = {
   0x2013: 0x96, // –
@@ -231,7 +232,7 @@ export async function sharePdfFileNative(
   opts: { title: string; text?: string }
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-  if (typeof nav.share === 'function') {
+  if (isMobileTouchDevice() && typeof nav.share === 'function') {
     const canFiles = typeof nav.canShare === 'function' ? nav.canShare({ files: [file] }) : true;
     if (canFiles) {
       try {
@@ -246,13 +247,15 @@ export async function sharePdfFileNative(
   return 'downloaded';
 }
 
-export async function shareLabel(o: Order, settings: Settings): Promise<'shared' | 'downloaded'> {
+export async function shareLabel(
+  o: Order,
+  settings: Settings
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
   const file = await buildLabel(o, settings);
-  const res = await sharePdfFileNative(file, {
+  return sharePdfFileNative(file, {
     title: file.name,
     text: `Guía ${folioLabel(o.folio)}`
   });
-  return res === 'downloaded' ? 'downloaded' : 'shared';
 }
 
 export interface CatalogOrderCardItem {

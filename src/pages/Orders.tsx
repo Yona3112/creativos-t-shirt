@@ -14,6 +14,8 @@ import { savePhoto } from '../lib/db';
 import { uploadPhotoNow } from '../lib/sync';
 import { copyText } from '../lib/csv';
 import { buildBoxfulClipboardSummary, createBoxfulShipment, getBoxfulConfig } from '../lib/boxful';
+import { getLabelPrinterConfig, printShippingLabels } from '../lib/labelPrinter';
+import { isMobileTouchDevice, openExternalUrlSafe } from '../lib/printEngine';
 import { fillTemplate, whatsappUrl } from '../lib/whatsapp';
 import { ColorDot, Confirm, Empty, Modal, PhotoViewer, StatusBadge, toast, usePhoto } from '../components/ui';
 
@@ -174,6 +176,31 @@ export default function Orders({ navigate }: { navigate?: (s: Section) => void }
               }
             >
               📄 PDF Lista ({orders.length})
+            </button>
+            <button
+              type="button"
+              className="btn-soft px-3 py-2 text-xs"
+              disabled={orders.length === 0}
+              onClick={() => {
+                const printable = orders.filter(
+                  (o) => o.status !== 'cancelado' && o.status !== 'borrador'
+                );
+                if (printable.length === 0) {
+                  return toast('No hay pedidos activos en la vista actual para imprimir guías', 'info');
+                }
+                void printShippingLabels(printable, settings)
+                  .then((res) =>
+                    toast(
+                      res.fallbackUsed
+                        ? `Vista térmica abierta (${res.count} guías)`
+                        : `🖨️ Imprimiendo ${res.count} guía(s) térmica(s)`
+                    )
+                  )
+                  .catch((e: Error) => toast(e.message, 'error'));
+              }}
+              title="Imprimir todas las guías térmicas 4×6 de la lista filtrada"
+            >
+              🏷️ Guías ({orders.filter((o) => o.status !== 'cancelado' && o.status !== 'borrador').length})
             </button>
             <button
               type="button"
@@ -570,14 +597,27 @@ function OrderCard({
         setTrackingUrl(res.trackingUrl);
         saveTracking(res.carrier, res.trackingNumber, res.trackingUrl);
         toast(`📦 Guía Boxful generada: ${res.trackingNumber}`);
+        if (getLabelPrinterConfig().autoPrintOnBoxful) {
+          await printShippingLabels(
+            [
+              {
+                ...order,
+                carrier: res.carrier,
+                trackingNumber: res.trackingNumber,
+                trackingUrl: res.trackingUrl
+              }
+            ],
+            settings
+          );
+        }
         return;
       }
-      // Modo asistido 1-clic: copia datos del destinatario y abre Boxful
+      // Modo asistido 1-clic: abre Boxful sin perder gesto de usuario y copia los datos del destinatario
+      openExternalUrlSafe('https://app.goboxful.com');
       await copyText(buildBoxfulClipboardSummary(order));
       setCarrier('Boxful');
       saveTracking('Boxful', tracking, trackingUrl);
       toast('Datos copiados para Boxful (pégalos en tu panel o configura tu API en Ajustes)');
-      window.open('https://app.goboxful.com', '_blank', 'noopener,noreferrer');
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -598,8 +638,8 @@ function OrderCard({
       settings
     );
 
-    // Si hay foto de la guía subida y el dispositivo soporta compartir archivos nativos (móvil), compartir imagen + texto
-    if (guidePhoto && navigator.share) {
+    // En móvil con foto de guía subida, compartir imagen + texto nativamente hacia WhatsApp
+    if (guidePhoto && isMobileTouchDevice() && navigator.share) {
       try {
         const blob = await (await fetch(guidePhoto)).blob();
         const file = new File([blob], `guia-${order.folio}.jpg`, { type: blob.type || 'image/jpeg' });
@@ -612,7 +652,8 @@ function OrderCard({
           patchOrder(order.id, { whatsappSentAt: Date.now() });
           return;
         }
-      } catch {
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') return;
         /* fallback a WhatsApp directo */
       }
     }
@@ -625,7 +666,7 @@ function OrderCard({
 
     patchOrder(order.id, { whatsappSentAt: Date.now() });
     const href = whatsappUrl(order.shipTo.phone, msg);
-    window.open(href, '_blank', 'noopener,noreferrer');
+    openExternalUrlSafe(href);
   };
 
   const changeStatus = (nextStatus: OrderStatus) => {
@@ -636,6 +677,31 @@ function OrderCard({
     const err = setOrderStatus(order.id, nextStatus);
     if (err) return toast(err, 'error');
     toast(`${folioLabel(order.folio)} → ${STATUS_LABEL[nextStatus]}`);
+  };
+
+  const [busyThermal, setBusyThermal] = useState(false);
+
+  const handleThermalPrint = async () => {
+    saveTracking();
+    setBusyThermal(true);
+    try {
+      const updated: Order = {
+        ...order,
+        carrier,
+        trackingNumber: tracking.trim(),
+        trackingUrl: trackingUrl.trim()
+      };
+      const res = await printShippingLabels([updated], settings);
+      toast(
+        res.fallbackUsed
+          ? 'Vista térmica 4×6" abierta para imprimir'
+          : `🖨️ Guía ${folioLabel(order.folio)} lista para imprimir`
+      );
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusyThermal(false);
+    }
   };
 
   const handlePdf = async () => {
@@ -649,7 +715,11 @@ function OrderCard({
         trackingUrl: trackingUrl.trim()
       };
       const res = await shareLabel(updated, settings);
-      toast(res === 'shared' ? 'Guía lista para compartir' : `Descargada guia-${String(order.folio).padStart(8, '0')}.pdf`);
+      if (res === 'shared') {
+        toast('Guía compartida');
+      } else if (res === 'downloaded') {
+        toast(`Descargada guia-${String(order.folio).padStart(8, '0')}.pdf`);
+      }
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -899,10 +969,19 @@ function OrderCard({
         </div>
       )}
 
-      {/* Acciones de PDF taller, etiqueta y WhatsApp unificado */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      {/* Acciones de PDF taller, impresora térmica de guías, etiqueta PDF y WhatsApp unificado */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
         <button type="button" className="btn-primary" onClick={onOpenWorkshopPdf}>
           🧾 Orden Taller PDF
+        </button>
+        <button
+          type="button"
+          className="btn bg-slate-900 text-white hover:bg-slate-800"
+          onClick={() => void handleThermalPrint()}
+          disabled={busyThermal}
+          title="Imprimir guía 4×6 con código de barras en tu impresora térmica"
+        >
+          🖨️ {busyThermal ? 'Imprimiendo...' : 'Imprimir Guía'}
         </button>
         <button className="btn-soft" onClick={handlePdf} disabled={busyPdf}>
           📄 {busyPdf ? 'Generando...' : `Etiqueta PDF`}

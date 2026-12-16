@@ -12,6 +12,8 @@ import { ColorDot, Modal, MoneyInput, PhotoViewer, Stepper, toast } from '../com
 import { InteractiveShirt3D, type DecalPlacement } from '../components/Shirt';
 import { NewColorModal } from '../components/NewColorModal';
 import { WorkshopPdfModal } from '../components/WorkshopPdfModal';
+import { printDailyOrdersReport } from '../lib/printReports';
+import { printShippingLabels } from '../lib/labelPrinter';
 import { fillTemplate, whatsappUrl } from '../lib/whatsapp';
 import { useCatalogDesigns } from '../lib/catalogDesigns';
 import { sanitizeWebOrder } from '../lib/publicCatalog';
@@ -2040,12 +2042,34 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
             <div className="text-5xl">✅</div>
             <div className="text-2xl font-extrabold">{money(done.total)}</div>
             {done.balance > 0 && <div className="font-bold text-red-600">Saldo pendiente: {money(done.balance)}</div>}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() =>
+                  printDailyOrdersReport(
+                    [done],
+                    settings,
+                    `Orden de Taller ${folioLabel(done.folio)}`
+                  )
+                }
+                className="btn-primary w-full text-sm"
+              >
+                🖨️ Imprimir Orden
+              </button>
+              <button
+                type="button"
+                onClick={() => void printShippingLabels([done], settings)}
+                className="btn-soft w-full text-sm"
+              >
+                🏷️ Imprimir Guía 4×6"
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setPdfModalOrder(done)}
-              className="btn-primary w-full"
+              className="btn-soft w-full text-sm"
             >
-              🧾 Ver / Descargar PDF de Taller
+              🧾 Ver / Enviar PDF de Taller
             </button>
             {done.shipTo.phone && done.shipTo.phone.replace(/\D/g, '').length >= 8 && (
               <a

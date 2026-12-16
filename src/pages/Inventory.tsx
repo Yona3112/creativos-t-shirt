@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState, useStock } from '../lib/store';
 import { activeBrands, brandColors, lowColorStockList, negativeStockList, normalPrice, parseVKey, skuOf, vkey } from '../lib/inventory';
-import { printInventoryReport, printStockEntryReport } from '../lib/printReports';
+import { printDailyComparisonReport, printInventoryReport, printStockEntryReport } from '../lib/printReports';
 import {
   addBrand,
   addReadyMadeShirt,
@@ -931,10 +931,12 @@ export default function Inventory() {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => printInventoryReport(state, { brandFilter, colorFilter })}
+                      onClick={() =>
+                        printDailyComparisonReport(state, entryDay, cuadreRows, isCuadreToday)
+                      }
                       className="btn-soft px-3 py-1.5 text-xs font-semibold"
                     >
-                      🖨️ Imprimir
+                      🖨️ Imprimir Cuadre
                     </button>
                     {!isCuadreToday && (
                       <button

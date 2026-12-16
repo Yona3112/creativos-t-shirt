@@ -7,6 +7,7 @@ import { STATUS_LABEL } from '../lib/actions';
 import { downloadText, toCSV } from '../lib/csv';
 import { ColorDot, Empty, toast } from '../components/ui';
 import { WorkshopPdfModal } from '../components/WorkshopPdfModal';
+import { printSalesSummaryReport } from '../lib/printReports';
 import type { CatalogDesign, Order } from '../lib/types';
 
 function resolveOrderItemDesign(
@@ -301,9 +302,24 @@ export default function Reports() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <button
+            type="button"
             className="btn-primary w-full"
+            onClick={() =>
+              printSalesSummaryReport(
+                state.settings,
+                preset === 'hoy' ? `Hoy (${today})` : `${range.startKey} a ${range.endKey}`,
+                summary
+              )
+            }
+            disabled={orders.length === 0}
+          >
+            🖨️ Imprimir Reporte y Arqueo
+          </button>
+          <button
+            type="button"
+            className="btn-soft w-full"
             onClick={() =>
               setPdfModal({
                 orders,
@@ -315,9 +331,9 @@ export default function Reports() {
             }
             disabled={orders.length === 0}
           >
-            📄 PDF / Imprimir Pedidos ({orders.length})
+            📄 PDF Fichas de Taller ({orders.length})
           </button>
-          <button className="btn-soft w-full" onClick={exportCsv} disabled={orders.length === 0}>
+          <button type="button" className="btn-soft w-full" onClick={exportCsv} disabled={orders.length === 0}>
             📥 Exportar a CSV
           </button>
         </div>
