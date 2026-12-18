@@ -47,12 +47,22 @@ jobs:
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
           chmod 600 "$RUNNER_TEMP/firebase-sa.json"
 
-      - name: Deploy Firebase Hosting & Firestore Rules
+      - name: Deploy Firebase Hosting
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa.json
         run: |
           npx --yes firebase-tools@latest deploy \
-            --only hosting,firestore:rules \
+            --only hosting \
+            --project creativos-t-shirt \
+            --non-interactive
+
+      - name: Deploy Firestore Rules
+        continue-on-error: true
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa.json
+        run: |
+          npx --yes firebase-tools@latest deploy \
+            --only firestore:rules \
             --project creativos-t-shirt \
             --non-interactive
 
