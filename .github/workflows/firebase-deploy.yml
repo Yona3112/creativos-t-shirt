@@ -1,9 +1,8 @@
 name: Deploy to Firebase Hosting & Firestore Rules
 
+# Auto-deploy pausado: dejar unicamente despliegue manual hasta que el codigo fuente
+# unificado (POS + T-Shirt con Firebase Auth) este sincronizado en GitHub.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 concurrency:
