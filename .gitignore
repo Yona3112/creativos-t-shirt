@@ -5,3 +5,6 @@ dev-dist
 .env.local
 .netlify
 .firebase
+
+# Local MCP Bearer token (never commit)
+mcp/.mcp-token
