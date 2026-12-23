@@ -1,4 +1,4 @@
-import type { Address, AppState, Brand, CartLine, CatalogDesign, Color, Customer, GeneralProduct, Movement, MovementReason, Order, OrderStatus, ReadyMadeShirt, Settings, ShipTo, StockEntry } from './types';
+import type { Address, AppState, Brand, CartLine, CatalogDesign, Color, Customer, Movement, MovementReason, Order, OrderStatus, ReadyMadeShirt, Settings, ShipTo, StockEntry } from './types';
 import { getState, update } from './store';
 import { uid, colorCode, slug } from './ids';
 import { activeBrands, brandColors, computeStock, skuOf, vkey } from './inventory';
@@ -437,55 +437,14 @@ export function createOrder(input: NewOrderInput): Order {
     const t = now();
     const orderId = uid();
     const movements: Movement[] = [];
-    let products = [...(s.products || [])];
     const items = input.lines.map((l) => {
-      const itemId = uid();
-      if (l.isGeneralProduct || l.productId) {
-        const prod = products.find((p) => p.id === l.productId);
-        const deduct = input.status === 'borrador' ? 0 : l.qty;
-        if (prod && deduct > 0) {
-          products = products.map((p) =>
-            p.id === prod.id
-              ? { ...p, stock: p.stock - deduct, updatedAt: Math.max(t, (p.updatedAt || 0) + 1) }
-              : p
-          );
-        }
-        const category = l.productCategory || prod?.category || 'Producto';
-        const prodName = l.productName || prod?.name || 'Producto';
-        const variant = (l.productVariant || prod?.variant || l.size || 'ÚNICA').trim();
-        const code = (l.productCode || prod?.code || 'PRD').trim();
-        return {
-          id: itemId,
-          brandId: l.brandId || '__prod__',
-          colorId: l.colorId || prod?.id || itemId,
-          size: variant,
-          qty: l.qty,
-          unitPrice: l.unitPrice,
-          manualPrice: l.manualPrice,
-          fromStock: deduct,
-          brandName: category,
-          colorName: prodName,
-          colorHex: '#0F172A',
-          sku: code,
-          designId: null,
-          designName: prodName,
-          designCode: code,
-          photoId: l.photoId || prod?.photoId || null,
-          photoUrl: l.photo && !l.photo.startsWith('data:') ? l.photo : null,
-          placement: null,
-          isGeneralProduct: true,
-          productId: prod?.id || l.productId || null,
-          productCategory: category,
-          unitCost: l.unitCost ?? prod?.cost ?? 0
-        };
-      }
-
       const brand = s.brands.find((b) => b.id === l.brandId);
       const color = s.colors.find((c) => c.id === l.colorId);
       const key = vkey(l.brandId, l.colorId, l.size);
       // Descontar siempre todas las unidades facturadas (aunque quede en negativo por ser "bajo pedido")
       // para que al ingresar nueva mercadería el inventario cuadre automáticamente (-2 + 10 = 8).
       const fromStock = input.status === 'borrador' ? 0 : l.qty;
+      const itemId = uid();
       if (fromStock > 0) {
         movements.push({ id: `venta-${orderId}-${itemId}`, key, delta: -fromStock, reason: 'venta', orderId, at: t });
       }
@@ -513,8 +472,7 @@ export function createOrder(input: NewOrderInput): Order {
         designCode: itemDesignCode,
         photoId: itemPhotoId,
         photoUrl: l.photo && !l.photo.startsWith('data:') ? l.photo : null,
-        placement: itemPlacement,
-        unitCost: brand?.cost ?? null
+        placement: itemPlacement
       };
     });
     const subtotal = items.reduce((sum, i) => sum + i.qty * i.unitPrice, 0);
@@ -547,9 +505,6 @@ export function createOrder(input: NewOrderInput): Order {
     const firstItemWithPlacement = items.find((i) => i.placement);
     const resolvedPlacement = firstItemWithPlacement?.placement || input.placement || (input.photoId ? 'back' : null);
 
-    const allGeneral = items.length > 0 && items.every((i) => i.isGeneralProduct);
-    const resolvedWorkType = allGeneral ? 'Productos / Tienda' : input.workType;
-
     created = {
       id: orderId,
       folio: nextFolio(s),
@@ -557,7 +512,7 @@ export function createOrder(input: NewOrderInput): Order {
       customerId: input.customer?.id || null,
       addressId: input.addressId,
       shipTo,
-      workType: resolvedWorkType,
+      workType: input.workType,
       photoId: resolvedPhotoId,
       items,
       subtotal,
@@ -580,12 +535,7 @@ export function createOrder(input: NewOrderInput): Order {
       placement: resolvedPlacement,
       guidePhotoId: null
     };
-    return {
-      ...s,
-      products,
-      orders: [...s.orders, created],
-      movements: [...s.movements, ...movements]
-    };
+    return { ...s, orders: [...s.orders, created], movements: [...s.movements, ...movements] };
   });
   return created;
 }
@@ -605,24 +555,6 @@ function isReadyMadeOrderItem(it: Order['items'][number], orderNotes?: string): 
     it.isReadyMade ||
       it.readyMadeId ||
       (orderNotes || '').startsWith('Venta de Prenda Ya Estampada')
-  );
-}
-
-function isGeneralProductOrderItem(it: Order['items'][number]): boolean {
-  return Boolean(it.isGeneralProduct || it.productId);
-}
-
-function adjustProductsArray(
-  list: GeneralProduct[],
-  productId: string | null | undefined,
-  delta: number,
-  t: number
-): GeneralProduct[] {
-  if (!productId || !delta) return list;
-  return list.map((p) =>
-    p.id === productId
-      ? { ...p, stock: p.stock + delta, updatedAt: Math.max(t, (p.updatedAt || 0) + 1) }
-      : p
   );
 }
 
@@ -682,20 +614,13 @@ export function updateOrderDetails(
     if (!existing) return s;
     const activeStockOrder = existing.status !== 'cancelado' && existing.status !== 'borrador';
     const movements = [...s.movements];
-    let products = [...(s.products || [])];
     let reconciledItems = patch.items;
 
     if (activeStockOrder) {
-      // Devolver stock de prendas o productos eliminados al editar el pedido
+      // Devolver stock de prendas que fueron eliminadas al editar el pedido
       const nextIds = new Set(patch.items.map((x) => x.id));
       for (const removedIt of existing.items) {
         if (isReadyMadeOrderItem(removedIt, existing.notes)) continue;
-        if (isGeneralProductOrderItem(removedIt)) {
-          if (!nextIds.has(removedIt.id) && (removedIt.fromStock || 0) > 0) {
-            products = adjustProductsArray(products, removedIt.productId, removedIt.fromStock, t);
-          }
-          continue;
-        }
         if (!nextIds.has(removedIt.id) && (removedIt.fromStock || 0) > 0) {
           movements.push({
             id: `edit-rem-${id}-${removedIt.id}-${t}`,
@@ -712,20 +637,6 @@ export function updateOrderDetails(
       reconciledItems = patch.items.map((nextIt, idx) => {
         if (isReadyMadeOrderItem(nextIt, existing.notes)) {
           return { ...nextIt, fromStock: 0 };
-        }
-        if (isGeneralProductOrderItem(nextIt)) {
-          const prevIt = existing.items.find((x) => x.id === nextIt.id);
-          const prevFrom = Math.max(0, prevIt?.fromStock || 0);
-          if (prevIt && prevIt.productId && prevIt.productId !== nextIt.productId) {
-            if (prevFrom > 0) products = adjustProductsArray(products, prevIt.productId, prevFrom, t);
-            products = adjustProductsArray(products, nextIt.productId, -nextIt.qty, t);
-            return { ...nextIt, fromStock: nextIt.qty };
-          }
-          const diff = nextIt.qty - prevFrom;
-          if (diff !== 0) {
-            products = adjustProductsArray(products, nextIt.productId, -diff, t);
-          }
-          return { ...nextIt, fromStock: nextIt.qty };
         }
         const prevIt = existing.items.find((x) => x.id === nextIt.id);
         const prevFrom = Math.max(0, prevIt?.fromStock || 0);
@@ -796,7 +707,6 @@ export function updateOrderDetails(
 
     return {
       ...s,
-      products,
       movements,
       orders: s.orders.map((o) =>
         o.id === id
@@ -816,17 +726,8 @@ export function deleteOrder(id: string): void {
       target && target.status !== 'cancelado' && target.status !== 'borrador'
         ? restoreReadyMadeItems(s.readyMadeStock || [], target, t)
         : s.readyMadeStock || [];
-    let products = [...(s.products || [])];
-    if (target && target.status !== 'cancelado' && target.status !== 'borrador') {
-      for (const it of target.items) {
-        if (isGeneralProductOrderItem(it) && (it.fromStock || 0) > 0) {
-          products = adjustProductsArray(products, it.productId, it.fromStock, t);
-        }
-      }
-    }
     return {
       ...s,
-      products,
       readyMadeStock,
       movements: hasReadyMadeFromOrder ? s.movements : s.movements.filter((m) => m.orderId !== id),
       orders: s.orders.map((o) =>
@@ -879,7 +780,6 @@ export function setOrderStatus(
     const currentOrder = s.orders.find((x) => x.id === id) || o;
     const movements = [...s.movements];
     let readyMadeStock = [...(s.readyMadeStock || [])];
-    let products = [...(s.products || [])];
     let items = currentOrder.items;
     if (status === 'cancelado') {
       // Restaurar ítems que venían de Prendas Ya Estampadas (no tocan camisas en blanco)
@@ -887,17 +787,8 @@ export function setOrderStatus(
         readyMadeStock = restoreReadyMadeItems(readyMadeStock, currentOrder, t);
       }
 
-      // Restaurar productos generales al inventario de Otros Productos
-      if (currentOrder.status !== 'borrador') {
-        for (const it of currentOrder.items) {
-          if (isGeneralProductOrderItem(it) && (it.fromStock || 0) > 0) {
-            products = adjustProductsArray(products, it.productId, it.fromStock, t);
-          }
-        }
-      }
-
       const regularItems = currentOrder.items.filter(
-        (it) => !isReadyMadeOrderItem(it, currentOrder.notes) && !isGeneralProductOrderItem(it)
+        (it) => !isReadyMadeOrderItem(it, currentOrder.notes)
       );
 
       if (options?.returnAsReadyMade && currentOrder.status !== 'borrador') {
@@ -952,17 +843,10 @@ export function setOrderStatus(
           }
         }
       }
-      items = currentOrder.items.map((it) => (isGeneralProductOrderItem(it) ? { ...it, fromStock: 0 } : it));
     } else if (status === 'borrador' && currentOrder.status !== 'borrador') {
-      // Si un pedido activo se regresa a borrador, devolvemos tanto camisas en blanco como productos generales
+      // Si un pedido activo se regresa a borrador, devolvemos las camisas reservadas en blanco al inventario
       for (const it of currentOrder.items) {
         if (isReadyMadeOrderItem(it, currentOrder.notes)) continue;
-        if (isGeneralProductOrderItem(it)) {
-          if (it.fromStock > 0) {
-            products = adjustProductsArray(products, it.productId, it.fromStock, t);
-          }
-          continue;
-        }
         if (it.fromStock > 0) {
           movements.push({
             id: `draft-ret-${currentOrder.id}-${it.id}-${t}`,
@@ -983,10 +867,6 @@ export function setOrderStatus(
         if (isReadyMadeOrderItem(it, currentOrder.notes)) return it;
         const pending = it.qty - (it.fromStock || 0);
         if (pending <= 0) return it;
-        if (isGeneralProductOrderItem(it)) {
-          products = adjustProductsArray(products, it.productId, -pending, t);
-          return { ...it, fromStock: (it.fromStock || 0) + pending };
-        }
         const key = vkey(it.brandId, it.colorId, it.size);
         const take = pending;
         movements.push({
@@ -1004,7 +884,6 @@ export function setOrderStatus(
     const dedup = Array.from(new Map(movements.map((m) => [m.id, m])).values());
     return {
       ...s,
-      products,
       movements: dedup,
       readyMadeStock,
       orders: s.orders.map((x) =>
@@ -1031,7 +910,7 @@ export function reconcileBackorderStock(): number {
       if (o.deleted || o.status !== 'en_produccion') return o;
       let orderChanged = false;
       const items = o.items.map((it) => {
-        if (isReadyMadeOrderItem(it, o.notes) || isGeneralProductOrderItem(it)) return it;
+        if (isReadyMadeOrderItem(it, o.notes)) return it;
         const pending = it.qty - (it.fromStock || 0);
         if (pending <= 0) return it;
         const movId = `venta-${o.id}-${it.id}-bo`;
@@ -1226,176 +1105,6 @@ export function markPaid(id: string, paymentMethod?: string): void {
     ? s.settings.paymentMethods.find((p) => !p.toLowerCase().includes('pendiente')) || 'Efectivo'
     : o.paymentMethod;
   patchOrder(id, { deposit: o.total, balance: 0, paymentMethod: nextMethod });
-}
-
-/* --------------------- Otros Productos (Inventario General) --------------------- */
-
-function nextGeneralProductCode(list: GeneralProduct[]): string {
-  const maxN = list.reduce((m, p) => {
-    const mm = /^PRD-(\d+)$/i.exec((p.code || '').trim());
-    return mm ? Math.max(m, Number(mm[1])) : m;
-  }, 0);
-  return `PRD-${String(Math.max(maxN, list.length) + 1).padStart(3, '0')}`;
-}
-
-export function addGeneralProduct(
-  input: Omit<GeneralProduct, 'id' | 'createdAt' | 'updatedAt' | 'code'> & { code?: string }
-): GeneralProduct {
-  let created!: GeneralProduct;
-  const t = now();
-  update((s) => {
-    const list = s.products || [];
-    const code = input.code?.trim().toUpperCase() || nextGeneralProductCode(list);
-    created = {
-      id: `prd_${t}_${uid().slice(0, 4)}`,
-      code,
-      name: input.name.trim(),
-      category: (input.category || 'Otros').trim() || 'Otros',
-      variant: input.variant?.trim() || undefined,
-      price: Math.max(0, Math.round(Number(input.price) || 0)),
-      cost: Math.max(0, Math.round(Number(input.cost) || 0)),
-      stock: Math.trunc(Number(input.stock) || 0),
-      minStock: Math.max(1, Math.trunc(Number(input.minStock) || 5)),
-      photoId: input.photoId || null,
-      notes: input.notes?.trim() || '',
-      showInCatalog: Boolean(input.showInCatalog),
-      createdAt: t,
-      updatedAt: t,
-      deleted: false
-    };
-    return { ...s, products: [created, ...list] };
-  });
-  return created;
-}
-
-export function updateGeneralProduct(id: string, patch: Partial<GeneralProduct>): void {
-  const t = now();
-  update((s) => ({
-    ...s,
-    products: (s.products || []).map((p) =>
-      p.id === id
-        ? {
-            ...p,
-            ...patch,
-            name: patch.name !== undefined ? patch.name.trim() || p.name : p.name,
-            category: patch.category !== undefined ? patch.category.trim() || 'Otros' : p.category,
-            code: patch.code !== undefined ? patch.code.trim().toUpperCase() || p.code : p.code,
-            updatedAt: Math.max(t, (p.updatedAt || 0) + 1)
-          }
-        : p
-    )
-  }));
-}
-
-export function adjustGeneralProductStock(id: string, delta: number): void {
-  const d = Math.trunc(Number(delta) || 0);
-  if (!d) return;
-  const t = now();
-  update((s) => ({
-    ...s,
-    products: adjustProductsArray(s.products || [], id, d, t)
-  }));
-}
-
-export function deleteGeneralProduct(id: string): void {
-  const t = now();
-  update((s) => ({
-    ...s,
-    products: (s.products || []).map((p) =>
-      p.id === id ? { ...p, deleted: true, updatedAt: Math.max(t, (p.updatedAt || 0) + 1) } : p
-    )
-  }));
-}
-
-export function sellGeneralProductQuick(input: {
-  productId: string;
-  qty: number;
-  unitPrice: number;
-  customerName: string;
-  customerPhone?: string;
-  paymentMethod: string;
-}): Order | null {
-  let created: Order | null = null;
-  const t = now();
-  update((s) => {
-    const list = s.products || [];
-    const target = list.find((p) => p.id === input.productId && !p.deleted);
-    if (!target) return s;
-    const sellQty = Math.max(1, Math.floor(input.qty || 1));
-    const unitPrice = Math.max(0, Math.round(input.unitPrice));
-    const total = sellQty * unitPrice;
-    const orderId = uid();
-    const itemId = uid();
-    const variant = target.variant || 'ÚNICA';
-
-    const newOrder: Order = {
-      id: orderId,
-      folio: nextFolio(s),
-      status: 'entregado',
-      customerId: null,
-      addressId: null,
-      shipTo: {
-        name: input.customerName.trim() || 'Consumidor Final',
-        phone: (input.customerPhone || '').trim(),
-        address: ''
-      },
-      workType: 'Productos / Tienda',
-      photoId: target.photoId || null,
-      items: [
-        {
-          id: itemId,
-          brandId: '__prod__',
-          colorId: target.id,
-          size: variant,
-          qty: sellQty,
-          unitPrice,
-          manualPrice: true,
-          fromStock: sellQty,
-          brandName: target.category,
-          colorName: target.name,
-          colorHex: '#0F172A',
-          sku: target.code,
-          designId: null,
-          designName: target.name,
-          designCode: target.code,
-          photoId: target.photoId || null,
-          photoUrl: null,
-          placement: null,
-          isGeneralProduct: true,
-          productId: target.id,
-          productCategory: target.category,
-          unitCost: target.cost
-        }
-      ],
-      subtotal: total,
-      shipping: 0,
-      total,
-      deposit: total,
-      balance: 0,
-      paymentMethod: input.paymentMethod || s.settings.paymentMethods[0] || 'Efectivo',
-      notes: `Venta directa de producto (${target.category}: ${target.name})`,
-      carrier: 'Entrega inmediata',
-      trackingNumber: 'TIENDA',
-      trackingUrl: '',
-      whatsappSentAt: null,
-      createdAt: t,
-      updatedAt: t,
-      history: [{ status: 'entregado', at: t }],
-      designId: null,
-      designName: target.name,
-      designCode: target.code,
-      placement: null,
-      guidePhotoId: null
-    };
-    created = newOrder;
-
-    return {
-      ...s,
-      products: adjustProductsArray(list, target.id, -sellQty, t),
-      orders: [...s.orders, newOrder]
-    };
-  });
-  return created;
 }
 
 /* --------------------------- Utilidades UI --------------------------- */

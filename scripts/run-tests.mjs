@@ -123,7 +123,6 @@ await esbuild.build({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  external: ['firebase', 'firebase/*'],
   outfile: outFile,
   banner: { js: browserShimBanner },
   plugins: [

@@ -9,10 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
-    "mcp": "node mcp/server.mjs",
-    "mcp:http": "node mcp/server.mjs --http",
-    "mcp:token": "node mcp/server.mjs --print-token",
-    "mcp:rotate-token": "node mcp/server.mjs --rotate-token"
+    "mcp": "node mcp/server.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.39.3",

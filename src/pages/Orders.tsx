@@ -14,8 +14,6 @@ import { savePhoto } from '../lib/db';
 import { uploadPhotoNow } from '../lib/sync';
 import { copyText } from '../lib/csv';
 import { buildBoxfulClipboardSummary, createBoxfulShipment, getBoxfulConfig } from '../lib/boxful';
-import { getLabelPrinterConfig, printShippingLabels } from '../lib/labelPrinter';
-import { isMobileTouchDevice, openExternalUrlSafe } from '../lib/printEngine';
 import { fillTemplate, whatsappUrl } from '../lib/whatsapp';
 import { ColorDot, Confirm, Empty, Modal, PhotoViewer, StatusBadge, toast, usePhoto } from '../components/ui';
 
@@ -176,31 +174,6 @@ export default function Orders({ navigate }: { navigate?: (s: Section) => void }
               }
             >
               📄 PDF Lista ({orders.length})
-            </button>
-            <button
-              type="button"
-              className="btn-soft px-3 py-2 text-xs"
-              disabled={orders.length === 0}
-              onClick={() => {
-                const printable = orders.filter(
-                  (o) => o.status !== 'cancelado' && o.status !== 'borrador'
-                );
-                if (printable.length === 0) {
-                  return toast('No hay pedidos activos en la vista actual para imprimir guías', 'info');
-                }
-                void printShippingLabels(printable, settings)
-                  .then((res) =>
-                    toast(
-                      res.fallbackUsed
-                        ? `Vista térmica abierta (${res.count} guías)`
-                        : `🖨️ Imprimiendo ${res.count} guía(s) térmica(s)`
-                    )
-                  )
-                  .catch((e: Error) => toast(e.message, 'error'));
-              }}
-              title="Imprimir todas las guías térmicas 4×6 de la lista filtrada"
-            >
-              🏷️ Guías ({orders.filter((o) => o.status !== 'cancelado' && o.status !== 'borrador').length})
             </button>
             <button
               type="button"
@@ -597,27 +570,14 @@ function OrderCard({
         setTrackingUrl(res.trackingUrl);
         saveTracking(res.carrier, res.trackingNumber, res.trackingUrl);
         toast(`📦 Guía Boxful generada: ${res.trackingNumber}`);
-        if (getLabelPrinterConfig().autoPrintOnBoxful) {
-          await printShippingLabels(
-            [
-              {
-                ...order,
-                carrier: res.carrier,
-                trackingNumber: res.trackingNumber,
-                trackingUrl: res.trackingUrl
-              }
-            ],
-            settings
-          );
-        }
         return;
       }
-      // Modo asistido 1-clic: abre Boxful sin perder gesto de usuario y copia los datos del destinatario
-      openExternalUrlSafe('https://app.goboxful.com');
+      // Modo asistido 1-clic: copia datos del destinatario y abre Boxful
       await copyText(buildBoxfulClipboardSummary(order));
       setCarrier('Boxful');
       saveTracking('Boxful', tracking, trackingUrl);
       toast('Datos copiados para Boxful (pégalos en tu panel o configura tu API en Ajustes)');
+      window.open('https://app.goboxful.com', '_blank', 'noopener,noreferrer');
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -638,8 +598,8 @@ function OrderCard({
       settings
     );
 
-    // En móvil con foto de guía subida, compartir imagen + texto nativamente hacia WhatsApp
-    if (guidePhoto && isMobileTouchDevice() && navigator.share) {
+    // Si hay foto de la guía subida y el dispositivo soporta compartir archivos nativos (móvil), compartir imagen + texto
+    if (guidePhoto && navigator.share) {
       try {
         const blob = await (await fetch(guidePhoto)).blob();
         const file = new File([blob], `guia-${order.folio}.jpg`, { type: blob.type || 'image/jpeg' });
@@ -652,8 +612,7 @@ function OrderCard({
           patchOrder(order.id, { whatsappSentAt: Date.now() });
           return;
         }
-      } catch (e) {
-        if ((e as Error)?.name === 'AbortError') return;
+      } catch {
         /* fallback a WhatsApp directo */
       }
     }
@@ -666,7 +625,7 @@ function OrderCard({
 
     patchOrder(order.id, { whatsappSentAt: Date.now() });
     const href = whatsappUrl(order.shipTo.phone, msg);
-    openExternalUrlSafe(href);
+    window.open(href, '_blank', 'noopener,noreferrer');
   };
 
   const changeStatus = (nextStatus: OrderStatus) => {
@@ -677,31 +636,6 @@ function OrderCard({
     const err = setOrderStatus(order.id, nextStatus);
     if (err) return toast(err, 'error');
     toast(`${folioLabel(order.folio)} → ${STATUS_LABEL[nextStatus]}`);
-  };
-
-  const [busyThermal, setBusyThermal] = useState(false);
-
-  const handleThermalPrint = async () => {
-    saveTracking();
-    setBusyThermal(true);
-    try {
-      const updated: Order = {
-        ...order,
-        carrier,
-        trackingNumber: tracking.trim(),
-        trackingUrl: trackingUrl.trim()
-      };
-      const res = await printShippingLabels([updated], settings);
-      toast(
-        res.fallbackUsed
-          ? 'Vista térmica 4×6" abierta para imprimir'
-          : `🖨️ Guía ${folioLabel(order.folio)} lista para imprimir`
-      );
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    } finally {
-      setBusyThermal(false);
-    }
   };
 
   const handlePdf = async () => {
@@ -715,11 +649,7 @@ function OrderCard({
         trackingUrl: trackingUrl.trim()
       };
       const res = await shareLabel(updated, settings);
-      if (res === 'shared') {
-        toast('Guía compartida');
-      } else if (res === 'downloaded') {
-        toast(`Descargada guia-${String(order.folio).padStart(8, '0')}.pdf`);
-      }
+      toast(res === 'shared' ? 'Guía lista para compartir' : `Descargada guia-${String(order.folio).padStart(8, '0')}.pdf`);
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -969,19 +899,10 @@ function OrderCard({
         </div>
       )}
 
-      {/* Acciones de PDF taller, impresora térmica de guías, etiqueta PDF y WhatsApp unificado */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+      {/* Acciones de PDF taller, etiqueta y WhatsApp unificado */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <button type="button" className="btn-primary" onClick={onOpenWorkshopPdf}>
           🧾 Orden Taller PDF
-        </button>
-        <button
-          type="button"
-          className="btn bg-slate-900 text-white hover:bg-slate-800"
-          onClick={() => void handleThermalPrint()}
-          disabled={busyThermal}
-          title="Imprimir guía 4×6 con código de barras en tu impresora térmica"
-        >
-          🖨️ {busyThermal ? 'Imprimiendo...' : 'Imprimir Guía'}
         </button>
         <button className="btn-soft" onClick={handlePdf} disabled={busyPdf}>
           📄 {busyPdf ? 'Generando...' : `Etiqueta PDF`}
@@ -1071,35 +992,9 @@ function EditOrderModal({
   };
 
   const handleSave = () => {
-    if (items.length === 0) return toast('El pedido debe tener al menos una prenda o producto', 'error');
+    if (items.length === 0) return toast('El pedido debe tener al menos una prenda', 'error');
     const isSingleItem = items.length === 1;
     const nextItems = items.map((it) => {
-      if (it.isGeneralProduct || it.productId) {
-        return {
-          id: it.id,
-          brandId: it.brandId || '__prod__',
-          colorId: it.colorId,
-          size: it.size || 'ÚNICA',
-          qty: Math.max(1, Math.floor(Number(it.qtyInput) || 1)),
-          unitPrice: toCents(it.priceInput),
-          manualPrice: true,
-          fromStock: it.fromStock,
-          brandName: it.brandName,
-          colorName: it.colorName,
-          colorHex: it.colorHex || '#1E293B',
-          sku: it.sku,
-          designId: null,
-          designName: it.designName || it.colorName,
-          designCode: it.designCode || it.sku,
-          photoId: it.photoId || null,
-          photoUrl: null,
-          placement: null,
-          isGeneralProduct: true,
-          productId: it.productId || it.colorId,
-          productCategory: it.productCategory || it.brandName || 'Otros',
-          unitCost: it.unitCost ?? null
-        };
-      }
       const brandObj = state.brands.find((b) => b.id === it.brandId);
       const colorObj = state.colors.find((c) => c.id === it.colorId);
       return {
@@ -1127,11 +1022,10 @@ function EditOrderModal({
         placement: it.placement || null
       };
     });
-    const shirtItems = nextItems.filter((i) => !i.isGeneralProduct && !i.productId);
     const itemDesignNames = Array.from(
-      new Set(shirtItems.map((i) => i.designName).filter((x): x is string => Boolean(x)))
+      new Set(nextItems.map((i) => i.designName).filter((x): x is string => Boolean(x)))
     );
-    const firstItemCode = shirtItems.find((i) => i.designCode)?.designCode || null;
+    const firstItemCode = nextItems.find((i) => i.designCode)?.designCode || null;
     const subtotal = nextItems.reduce((sum, i) => sum + i.qty * i.unitPrice, 0);
     const shipCents = toCents(shipping);
     const total = subtotal + shipCents;
@@ -1146,10 +1040,10 @@ function EditOrderModal({
       workType,
       paymentMethod,
       designName: isSingleItem
-        ? (shirtItems.length === 0 ? null : designName.trim() || null)
+        ? (designName.trim() || null)
         : (itemDesignNames.length > 0 ? itemDesignNames.join(' + ') : designName.trim() || null),
       designCode: isSingleItem
-        ? (shirtItems.length === 0 ? null : designCode.trim().toUpperCase() || null)
+        ? (designCode.trim().toUpperCase() || null)
         : (designCode.trim().toUpperCase() || firstItemCode),
       notes: notes.trim(),
       items: nextItems,
@@ -1205,9 +1099,6 @@ function EditOrderModal({
           <div>
             <label className="label">Tipo de trabajo</label>
             <select className="input" value={workType} onChange={(e) => setWorkType(e.target.value)}>
-              {!settings.workTypes.includes(workType) && workType && (
-                <option value={workType}>{workType}</option>
-              )}
               {settings.workTypes.map((w) => (
                 <option key={w} value={w}>
                   {w}
@@ -1227,7 +1118,7 @@ function EditOrderModal({
           </div>
         </div>
 
-        {items.length <= 1 && !items[0]?.isGeneralProduct && (
+        {items.length <= 1 && (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div>
               <label className="label">Código diseño</label>
@@ -1250,11 +1141,11 @@ function EditOrderModal({
           </div>
         )}
 
-        {/* Prendas y productos del pedido */}
+        {/* Prendas del pedido */}
         <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-extrabold uppercase text-slate-600">
-              {items.length > 1 ? 'Artículos, Precios y Diseños' : 'Artículos y Precios Unitarios'}
+              {items.length > 1 ? 'Prendas, Precios y Diseños' : 'Prendas y Precios Unitarios'}
             </div>
             <button
               type="button"
@@ -1265,71 +1156,6 @@ function EditOrderModal({
             </button>
           </div>
           {items.map((it, idx) => {
-            const isGenProd = Boolean(it.isGeneralProduct || it.productId);
-            if (isGenProd) {
-              return (
-                <div key={it.id} className="space-y-2 rounded-lg border border-slate-200/80 bg-white p-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-800">
-                      <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                        🎁 {it.productCategory || it.brandName || 'Producto'}
-                      </span>
-                      <span>{it.colorName}</span>
-                      {it.sku && <span className="font-mono text-[10px] text-slate-500">{it.sku}</span>}
-                    </div>
-                    {items.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-                        className="rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-600 hover:bg-rose-100"
-                        title="Quitar producto del pedido"
-                      >
-                        ✕ Quitar
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-12 items-end gap-2">
-                    <div className="col-span-5">
-                      <label className="block text-[10px] text-slate-500">Variante</label>
-                      <input
-                        className="input h-9 px-2 text-xs"
-                        value={it.size}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setItems((prev) => prev.map((x, i) => (i === idx ? { ...x, size: v } : x)));
-                        }}
-                      />
-                    </div>
-                    <div className="col-span-3">
-                      <label className="block text-[10px] text-slate-500">Cant.</label>
-                      <input
-                        type="number"
-                        min={1}
-                        className="input h-9 px-1.5 text-center"
-                        value={it.qtyInput}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setItems((prev) => prev.map((x, i) => (i === idx ? { ...x, qtyInput: v } : x)));
-                        }}
-                      />
-                    </div>
-                    <div className="col-span-4">
-                      <label className="block text-[10px] text-slate-500">Precio (L)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        className="input h-9 px-1.5"
-                        value={it.priceInput}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setItems((prev) => prev.map((x, i) => (i === idx ? { ...x, priceInput: v } : x)));
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            }
             const availColors = brandColors(state, it.brandId);
             return (
             <div key={it.id} className="space-y-2 rounded-lg border border-slate-200/80 bg-white p-2.5 text-xs">
@@ -1503,46 +1329,7 @@ function OrderItemRow({
   onZoom: (src: string) => void;
 }) {
   const photo = usePhoto(item.photoId);
-  const isGenProd = Boolean(item.isGeneralProduct || item.productId);
   const side = item.placement === 'back' ? 'Espalda' : item.placement ? 'Frente' : null;
-
-  if (isGenProd) {
-    return (
-      <li className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          {photo ? (
-            <button
-              type="button"
-              onClick={() => onZoom(photo)}
-              className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
-              title="Ver foto del producto"
-            >
-              <img src={photo} alt={item.colorName} className="h-full w-full object-cover" />
-            </button>
-          ) : (
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-sm">
-              🎁
-            </span>
-          )}
-          <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            {item.productCategory || item.brandName || 'Producto'}
-          </span>
-          <span className="font-semibold text-slate-900">
-            {item.colorName}
-            {item.size && item.size !== 'ÚNICA' ? ` · ${item.size}` : ''}
-          </span>
-          {item.sku && (
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-              {item.sku}
-            </span>
-          )}
-        </div>
-        <span className="font-bold text-slate-900">
-          {item.qty} × {money(item.unitPrice)}
-        </span>
-      </li>
-    );
-  }
 
   return (
     <li className="flex items-center justify-between gap-2 px-3 py-2 text-sm">

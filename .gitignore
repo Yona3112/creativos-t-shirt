@@ -5,5 +5,3 @@ dev-dist
 .env.local
 .netlify
 .firebase
-.mcp-token
-mcp/.mcp-token

@@ -1,5 +1,5 @@
-import type { AppState, Color, Order, Settings, StockEntry } from './types';
-import { activeBrands, activeProducts, brandColors, computeStock, lowColorStockList, negativeStockList, parseVKey, vkey } from './inventory';
+import type { AppState, Order, Settings, StockEntry } from './types';
+import { activeBrands, brandColors, computeStock, lowColorStockList, negativeStockList, parseVKey, vkey } from './inventory';
 import { money } from './money';
 import { folioLabel } from './ids';
 import { dayKey, fmtDateTime } from './time';
@@ -7,7 +7,7 @@ import { STATUS_LABEL } from './actions';
 import { db } from './db';
 import { getState } from './store';
 import { fetchSharedPhoto } from './sync';
-import { openInAppPrintPortal, showPrintLoadingPortal } from './printEngine';
+import { toast } from '../components/ui';
 
 function esc(s: string | number | null | undefined): string {
   return String(s ?? '')
@@ -17,21 +17,48 @@ function esc(s: string | number | null | undefined): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildReportPortalStyles(extraCss = ''): string {
-  return `
-    #cgs-print-portal .cgs-print-sheet {
+function buildPrintHtml(title: string, bodyHtml: string, extraCss = '', autoPrint = true): string {
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>${esc(title)}</title>
+  <style>
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body {
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       color: #0f172a;
       background: #ffffff;
+      margin: 0;
+      padding: 18px;
       font-size: 12px;
       line-height: 1.4;
     }
-    #cgs-print-portal .cgs-print-sheet * {
-      box-sizing: border-box;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
+    .no-print {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: 12px;
+      margin-bottom: 16px;
     }
-    #cgs-print-portal .header {
+    .no-print button {
+      background: #2563eb;
+      color: #ffffff;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-weight: 800;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .no-print button.close-btn {
+      background: #334155;
+    }
+    .header {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
@@ -39,52 +66,42 @@ function buildReportPortalStyles(extraCss = ''): string {
       padding-bottom: 10px;
       margin-bottom: 14px;
     }
-    #cgs-print-portal .header h1 {
+    .header h1 {
       margin: 0;
       font-size: 20px;
       font-weight: 900;
       letter-spacing: -0.02em;
     }
-    #cgs-print-portal .header .sub {
+    .header .sub {
       font-size: 11px;
       color: #475569;
       margin-top: 2px;
     }
-    #cgs-print-portal .kpi-grid {
+    .kpi-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 10px;
       margin-bottom: 14px;
     }
-    @media (max-width: 640px) {
-      #cgs-print-portal .kpi-grid {
-        grid-template-columns: repeat(2, 1fr);
-      }
-    }
-    @media print {
-      #cgs-print-portal .kpi-grid {
-        grid-template-columns: repeat(4, 1fr) !important;
-      }
-    }
-    #cgs-print-portal .kpi {
+    .kpi {
       border: 1px solid #cbd5e1;
       border-radius: 10px;
       padding: 8px 12px;
       background: #f8fafc;
     }
-    #cgs-print-portal .kpi .lbl {
+    .kpi .lbl {
       font-size: 10px;
       font-weight: 800;
       text-transform: uppercase;
       color: #64748b;
     }
-    #cgs-print-portal .kpi .val {
+    .kpi .val {
       font-size: 16px;
       font-weight: 900;
       color: #0f172a;
       margin-top: 2px;
     }
-    #cgs-print-portal h2 {
+    h2 {
       font-size: 13px;
       font-weight: 900;
       text-transform: uppercase;
@@ -92,30 +109,29 @@ function buildReportPortalStyles(extraCss = ''): string {
       margin: 14px 0 6px 0;
       color: #1e293b;
     }
-    #cgs-print-portal table {
+    table {
       width: 100%;
       border-collapse: collapse;
       margin-bottom: 14px;
       font-size: 11.5px;
     }
-    #cgs-print-portal th,
-    #cgs-print-portal td {
+    th, td {
       border: 1px solid #cbd5e1;
       padding: 6px 8px;
       text-align: left;
       vertical-align: top;
     }
-    #cgs-print-portal th {
+    th {
       background: #f1f5f9;
       font-weight: 800;
       font-size: 10.5px;
       text-transform: uppercase;
       color: #334155;
     }
-    #cgs-print-portal .center { text-align: center; }
-    #cgs-print-portal .right { text-align: right; }
-    #cgs-print-portal .bold { font-weight: 800; }
-    #cgs-print-portal .swatch {
+    .center { text-align: center; }
+    .right { text-align: right; }
+    .bold { font-weight: 800; }
+    .swatch {
       display: inline-block;
       width: 12px;
       height: 12px;
@@ -124,34 +140,34 @@ function buildReportPortalStyles(extraCss = ''): string {
       vertical-align: middle;
       margin-right: 5px;
     }
-    #cgs-print-portal .badge {
+    .badge {
       display: inline-block;
       padding: 2px 6px;
       border-radius: 6px;
       font-size: 10px;
       font-weight: 800;
     }
-    #cgs-print-portal .badge-paid {
+    .badge-paid {
       background: #dcfce7;
       color: #166534;
       border: 1px solid #86efac;
     }
-    #cgs-print-portal .badge-unpaid {
+    .badge-unpaid {
       background: #fee2e2;
       color: #991b1b;
       border: 1px solid #fca5a5;
     }
-    #cgs-print-portal .badge-pending-store {
+    .badge-pending-store {
       background: #fef3c7;
       color: #92400e;
       border: 1px solid #fcd34d;
     }
-    #cgs-print-portal .badge-low {
+    .badge-low {
       background: #fef3c7;
       color: #92400e;
       border: 1px solid #fcd34d;
     }
-    #cgs-print-portal .badge-size {
+    .badge-size {
       display: inline-block;
       background: #0f172a;
       color: #ffffff;
@@ -163,24 +179,112 @@ function buildReportPortalStyles(extraCss = ''): string {
     }
     ${extraCss}
     @media print {
-      #cgs-print-portal tr,
-      #cgs-print-portal .order-card {
-        page-break-inside: avoid;
-        break-inside: avoid;
-      }
+      body { padding: 0; }
+      .no-print { display: none !important; }
+      tr, .order-card { page-break-inside: avoid; break-inside: avoid; }
     }
-  `;
+  </style>
+</head>
+<body>
+  <div class="no-print">
+    <div><strong>Vista Previa de Impresión</strong> · ${esc(title)}</div>
+    <div style="display:flex;gap:8px;">
+      <button onclick="window.print()">🖨️ Imprimir ahora / Guardar PDF</button>
+      <button class="close-btn" onclick="window.close()">Cerrar</button>
+    </div>
+  </div>
+  ${bodyHtml}
+  ${
+    autoPrint
+      ? `<script>
+    (function() {
+      function triggerPrint() {
+        setTimeout(function() { window.print(); }, 180);
+      }
+      window.addEventListener('load', function() {
+        var imgs = Array.prototype.slice.call(document.images || []);
+        var pending = imgs.filter(function(img) { return !img.complete; });
+        if (pending.length === 0) {
+          triggerPrint();
+          return;
+        }
+        var done = 0;
+        var fired = false;
+        function check() {
+          if (fired) return;
+          done += 1;
+          if (done >= pending.length) {
+            fired = true;
+            triggerPrint();
+          }
+        }
+        pending.forEach(function(img) {
+          img.addEventListener('load', check);
+          img.addEventListener('error', check);
+        });
+        setTimeout(function() {
+          if (!fired) {
+            fired = true;
+            triggerPrint();
+          }
+        }, 900);
+      });
+    })();
+  </script>`
+      : ''
+  }
+</body>
+</html>`;
 }
 
-function openPrintDocument(title: string, bodyHtml: string, extraCss = ''): void {
-  void openInAppPrintPortal({
-    title,
-    stylesCss: buildReportPortalStyles(extraCss),
-    bodyHtml,
-    pageCss: 'size: auto; margin: 10mm;',
-    previewMaxWidth: '960px',
-    autoTriggerPrint: true
-  });
+function printHtmlViaIframe(html: string): void {
+  try {
+    const old = document.getElementById('cgs-print-iframe');
+    if (old) old.remove();
+    const iframe = document.createElement('iframe');
+    iframe.id = 'cgs-print-iframe';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    document.body.appendChild(iframe);
+    const iw = iframe.contentWindow;
+    const doc = iw?.document;
+    if (!iw || !doc) {
+      toast('Usa el botón "Guardar / Enviar PDF" para exportar el documento', 'info');
+      return;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iw.focus();
+        iw.print();
+      } catch {
+        toast('Usa "Guardar / Enviar PDF" para exportar el archivo en este dispositivo', 'info');
+      }
+      setTimeout(() => iframe.remove(), 60000);
+    }, 350);
+  } catch {
+    toast('Usa "Guardar / Enviar PDF" para exportar el archivo', 'info');
+  }
+}
+
+function openPrintDocument(title: string, bodyHtml: string): void {
+  const win = window.open('', '_blank');
+  if (!win) {
+    printHtmlViaIframe(buildPrintHtml(title, bodyHtml, '', false));
+    return;
+  }
+  const html = buildPrintHtml(title, bodyHtml);
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
 }
 
 /**
@@ -263,8 +367,6 @@ export function printInventoryReport(
   const negativeVariants = negativeStockList(state, info);
   const readyMade = (state.readyMadeStock || []).filter((r) => !r.deleted && r.qty > 0);
   const readyMadeTotal = readyMade.reduce((s, r) => s + r.qty, 0);
-  const generalProducts = activeProducts(state);
-  const generalProductsUnits = generalProducts.reduce((s, p) => s + Math.max(0, p.stock), 0);
 
   const negativeHtml =
     negativeVariants.length > 0
@@ -374,49 +476,6 @@ export function printInventoryReport(
   `
       : '';
 
-  const generalProductsHtml =
-    generalProducts.length > 0
-      ? `
-    <h2>🎁 Otros Productos (Inventario General · ${generalProducts.length} refs · ${generalProductsUnits} uds)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>SKU</th>
-          <th>Categoría</th>
-          <th>Producto</th>
-          <th class="center">Variante</th>
-          <th class="right">Precio</th>
-          <th class="right">Stock</th>
-          <th class="center">Estado</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${generalProducts
-          .map((p) => {
-            const pBadge =
-              p.stock <= 0
-                ? `<span class="badge badge-unpaid">Agotado (${p.stock})</span>`
-                : p.stock <= (p.minStock || 5)
-                  ? `<span class="badge badge-low">⚠️ Bajo (${p.stock})</span>`
-                  : `<span class="badge badge-paid">✓ Disponible</span>`;
-            return `
-          <tr>
-            <td style="font-family:monospace;font-size:11px;">${esc(p.code)}</td>
-            <td class="bold">${esc(p.category)}</td>
-            <td class="bold">${esc(p.name)}</td>
-            <td class="center"><span class="badge-size">${esc(p.variant || 'ÚNICA')}</span></td>
-            <td class="right">${esc(money(p.price))}</td>
-            <td class="right bold" style="${p.stock <= 0 ? 'color:#b91c1c;' : ''}">${p.stock}</td>
-            <td class="center">${pBadge}</td>
-          </tr>
-        `;
-          })
-          .join('')}
-      </tbody>
-    </table>
-  `
-      : '';
-
   const bodyHtml = `
     <div class="header">
       <div>
@@ -444,9 +503,8 @@ export function printInventoryReport(
         <div class="val" style="color:#4338ca;">${readyMadeTotal} uds</div>
       </div>
       <div class="kpi">
-        <div class="lbl">${generalProducts.length > 0 ? 'Otros Productos' : 'Marcas Activas'}</div>
-        <div class="val">${generalProducts.length > 0 ? `${generalProductsUnits} uds` : brands.length}</div>
-        ${generalProducts.length > 0 ? `<div class="sub">${generalProducts.length} refs · ${brands.length} marcas</div>` : ''}
+        <div class="lbl">Marcas Activas</div>
+        <div class="val">${brands.length}</div>
       </div>
     </div>
 
@@ -478,7 +536,6 @@ export function printInventoryReport(
     </table>
 
     ${readyMadeHtml}
-    ${generalProductsHtml}
   `;
 
   openPrintDocument(`Inventario - ${settings.storeName}`, bodyHtml);
@@ -586,7 +643,13 @@ export function printDailyOrdersReport(
   settings: Settings,
   periodLabel = 'Pedidos del Día'
 ): void {
-  showPrintLoadingPortal(`${periodLabel} - ${settings.storeName}`);
+  const win = window.open('', '_blank');
+  if (win) {
+    // Pantalla de carga instantánea mientras se obtienen las miniaturas del diseño
+    win.document.open();
+    win.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(periodLabel)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;color:#334155;background:#f8fafc;margin:0;}.box{background:#fff;padding:24px 32px;border-radius:16px;border:1px solid #e2e8f0;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,0.06);}</style></head><body><div class="box"><div style="font-size:15px;font-weight:700;color:#0f172a;">Preparando ordenes e imágenes de diseño...</div><div style="font-size:12px;color:#64748b;margin-top:6px;">Un momento por favor</div></div></body></html>`);
+    win.document.close();
+  }
 
   const activeOrders = orders.filter((o) => !o.deleted && o.status !== 'cancelado');
 
@@ -629,16 +692,12 @@ export function printDailyOrdersReport(
 
       for (const it of o.items) {
         totalUnits += it.qty;
-        const isGenProd = Boolean(it.isGeneralProduct || it.productId);
-        const itemDesign = isGenProd
-          ? `🎁 ${it.sku ? `[${it.sku}] ` : ''}${it.colorName}`
-          : it.designName
-            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-            : fallbackOrderDesign;
+        const itemDesign = it.designName
+          ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
+          : fallbackOrderDesign;
         const itemPlace = it.placement || o.placement;
-        const placementLabel = isGenProd
-          ? 'Producto'
-          : it.designName || it.photoId || o.photoId
+        const placementLabel =
+          it.designName || it.photoId || o.photoId
             ? itemPlace === 'back'
               ? 'Espalda'
               : itemPlace === 'pocket'
@@ -648,10 +707,10 @@ export function printDailyOrdersReport(
         const thumbSrc = lookupPhotoSrc({
           photoId: it.photoId,
           photoUrl: it.photoUrl,
-          designId: isGenProd ? null : it.designId || o.designId,
-          designCode: isGenProd ? null : it.designCode || o.designCode,
-          designName: isGenProd ? null : it.designName || o.designName,
-          orderPhotoId: isGenProd ? null : it.designName || it.photoId ? o.photoId : null
+          designId: it.designId || o.designId,
+          designCode: it.designCode || o.designCode,
+          designName: it.designName || o.designName,
+          orderPhotoId: it.designName || it.photoId ? o.photoId : null
         });
 
         const pKey = `${it.brandName}|${it.colorName}|${it.size}|${itemDesign}|${placementLabel}`;
@@ -666,7 +725,7 @@ export function printDailyOrdersReport(
             colorHex: it.colorHex,
             size: it.size,
             designLabel: itemDesign,
-            workType: isGenProd ? 'Productos / Tienda' : o.workType,
+            workType: o.workType,
             placementLabel,
             thumbSrc,
             qty: it.qty
@@ -695,47 +754,35 @@ export function printDailyOrdersReport(
 
       const itemsHtml = o.items
         .map((it) => {
-          const isGenProd = Boolean(it.isGeneralProduct || it.productId);
-          const itemImg = isGenProd
-            ? lookupPhotoSrc({
-                photoId: it.photoId,
-                photoUrl: it.photoUrl
-              })
-            : lookupPhotoSrc({
-                photoId: it.photoId,
-                photoUrl: it.photoUrl,
-                designId: it.designId || o.designId,
-                designCode: it.designCode || o.designCode,
-                designName: it.designName || o.designName,
-                orderPhotoId: o.photoId
-              }) || (o.photoId || o.designName ? orderFallbackImg : null);
+          const itemImg = lookupPhotoSrc({
+            photoId: it.photoId,
+            photoUrl: it.photoUrl,
+            designId: it.designId || o.designId,
+            designCode: it.designCode || o.designCode,
+            designName: it.designName || o.designName,
+            orderPhotoId: o.photoId
+          }) || (o.photoId || o.designName ? orderFallbackImg : null);
 
-          const hasPrint =
-            !isGenProd &&
-            Boolean(it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId);
-          const itemDesignLabel = isGenProd
-            ? `${it.sku ? `[${it.sku}] ` : ''}${it.colorName}`
-            : it.designName
-              ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-              : hasPrint
-                ? o.designName
-                  ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
-                  : 'Diseño Personalizado'
-                : 'Camisa Lisa (Sin estampado)';
-          const rawPlace = it.placement || o.placement;
-          const placeLabel = isGenProd
-            ? '🎁 Producto'
+          const hasPrint = Boolean(it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId);
+          const itemDesignLabel = it.designName
+            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
             : hasPrint
-              ? rawPlace === 'back'
-                ? 'Espalda'
-                : rawPlace === 'pocket'
-                ? 'Bolsillo'
-                : 'Frente'
-              : 'Sin diseño';
+            ? o.designName
+              ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
+              : 'Diseño Personalizado'
+            : 'Camisa Lisa (Sin estampado)';
+          const rawPlace = it.placement || o.placement;
+          const placeLabel = hasPrint
+            ? rawPlace === 'back'
+              ? 'Espalda'
+              : rawPlace === 'pocket'
+              ? 'Bolsillo'
+              : 'Frente'
+            : 'Sin diseño';
 
           const thumbHtml = itemImg
-            ? `<div class="thumb-frame" style="background:${esc(isGenProd ? '#f8fafc' : it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
-            : `<div class="thumb-frame thumb-plain" style="background:${esc(isGenProd ? '#f1f5f9' : it.colorHex || '#f1f5f9')}"><span>${isGenProd ? '🎁' : hasPrint ? '🎨' : '👕'}</span></div>`;
+            ? `<div class="thumb-frame" style="background:${esc(it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
+            : `<div class="thumb-frame thumb-plain" style="background:${esc(it.colorHex || '#f1f5f9')}"><span>${hasPrint ? '🎨' : '👕'}</span></div>`;
 
           return `
             <div class="item-row">
@@ -1092,7 +1139,15 @@ export function printDailyOrdersReport(
       ${pickingHtml}
     `;
 
-    openPrintDocument(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss);
+    if (win) {
+      const fullHtml = buildPrintHtml(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss);
+      win.document.open();
+      win.document.write(fullHtml);
+      win.document.close();
+    } else {
+      const fullHtml = buildPrintHtml(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss, false);
+      printHtmlViaIframe(fullHtml);
+    }
   })();
 }
 
@@ -1192,317 +1247,4 @@ export function printStockEntryReport(state: AppState, entry: StockEntry): void 
 
   openPrintDocument(`${code} - ${settings.storeName}`, bodyHtml);
 }
-
-/**
- * Imprime la hoja de Comparación Diaria y Cuadre Físico (Había / Ingresó / Vendido / Debe Haber + Casilla Conteo).
- */
-export function printDailyComparisonReport(
-  state: AppState,
-  entryDay: string,
-  rows: Array<{
-    color: Color;
-    sz: string;
-    hadBefore: number;
-    inToday: number;
-    outToday: number;
-    endOfDayVal: number;
-    currentVal: number;
-  }>,
-  isToday = true
-): void {
-  const { settings } = state;
-  const brandMap = new Map(state.brands.map((b) => [b.id, b.name]));
-  let sumBefore = 0;
-  let sumIn = 0;
-  let sumOut = 0;
-  let sumEnd = 0;
-
-  const bodyRowsHtml = rows
-    .map((r) => {
-      const expected = isToday ? r.currentVal : r.endOfDayVal;
-      sumBefore += r.hadBefore;
-      sumIn += r.inToday;
-      sumOut += r.outToday;
-      sumEnd += expected;
-      return `
-        <tr>
-          <td class="bold">${esc(brandMap.get(r.color.brandId) || '')}</td>
-          <td>
-            <span class="swatch" style="background:${esc(r.color.hex)}"></span>
-            <span class="bold">${esc(r.color.name)}</span>
-          </td>
-          <td class="center"><span class="badge-size">${esc(r.sz)}</span></td>
-          <td class="right">${r.hadBefore}</td>
-          <td class="right" style="${r.inToday > 0 ? 'color:#15803d;font-weight:800;' : 'color:#94a3b8;'}">${
-        r.inToday > 0 ? `+${r.inToday}` : '0'
-      }</td>
-          <td class="right" style="${r.outToday > 0 ? 'color:#b91c1c;font-weight:800;' : 'color:#94a3b8;'}">${
-        r.outToday > 0 ? `−${r.outToday}` : '0'
-      }</td>
-          <td class="right bold" style="font-size:13px;${expected < 0 ? 'color:#b91c1c;' : ''}">${expected}</td>
-          <td class="center" style="width:110px;"></td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  const bodyHtml = `
-    <div class="header">
-      <div>
-        <h1>${esc(settings.storeName || 'Creativos Gift Shop')} · Hoja de Cuadre y Comparación Diaria</h1>
-        <div class="sub">Día evaluado: <strong>${esc(entryDay)}</strong> · Incluye columna en blanco para anotar conteo físico en estante</div>
-      </div>
-      <div class="right">
-        <div class="bold">Fecha de Impresión</div>
-        <div class="sub">${esc(fmtDateTime(Date.now()))}</div>
-      </div>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi">
-        <div class="lbl">Había al Iniciar (${esc(entryDay)})</div>
-        <div class="val">${sumBefore} uds</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Ingresó ese Día (+)</div>
-        <div class="val" style="color:#15803d;">+${sumIn} uds</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Vendido / Salidas (−)</div>
-        <div class="val" style="color:#b91c1c;">−${sumOut} uds</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">${isToday ? 'Stock Actual Sistema' : 'Cierre del Día'}</div>
-        <div class="val">${sumEnd} uds</div>
-      </div>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Marca</th>
-          <th>Color</th>
-          <th class="center">Talla</th>
-          <th class="right">Había (Antes)</th>
-          <th class="right">Ingresó (+)</th>
-          <th class="right">Vendido (−)</th>
-          <th class="right">${isToday ? 'Hay en Sistema' : 'Quedó al Cierre'}</th>
-          <th class="center">Conteo Físico</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${bodyRowsHtml}
-      </tbody>
-      <tfoot>
-        <tr style="background:#f1f5f9;font-weight:900;">
-          <td colspan="3" class="bold">TOTALES</td>
-          <td class="right bold">${sumBefore}</td>
-          <td class="right bold" style="color:#15803d;">+${sumIn}</td>
-          <td class="right bold" style="color:#b91c1c;">−${sumOut}</td>
-          <td class="right bold" style="font-size:13px;">${sumEnd}</td>
-          <td></td>
-        </tr>
-      </tfoot>
-    </table>
-  `;
-
-  openPrintDocument(`Cuadre Diario ${entryDay} - ${settings.storeName}`, bodyHtml);
-}
-
-/**
- * Imprime el Reporte Financiero, Arqueo de Caja por Método de Pago y Ranking de Diseños desde Reportes.
- */
-export function printSalesSummaryReport(
-  settings: Settings,
-  periodLabel: string,
-  summary: {
-    total: number;
-    collected: number;
-    pending: number;
-    shippingTotal: number;
-    garmentRevenue: number;
-    garmentCostTotal: number;
-    grossProfit: number;
-    units: number;
-    count: number;
-    bySize: Array<[string, number]>;
-    byColor: Array<{ name: string; hex: string; qty: number }>;
-    byBrand: Array<[string, number]>;
-    byDesign: Array<{ code: string; name: string; qty: number; ordersCount: number; revenue: number }>;
-    byPaymentMethod: Array<{
-      method: string;
-      ordersCount: number;
-      total: number;
-      collected: number;
-      pending: number;
-    }>;
-  }
-): void {
-  const pmRows = summary.byPaymentMethod
-    .map(
-      (pm) => `
-      <tr>
-        <td class="bold">${esc(pm.method)}</td>
-        <td class="center">${pm.ordersCount}</td>
-        <td class="right">${esc(money(pm.total))}</td>
-        <td class="right bold" style="color:#15803d;">${esc(money(pm.collected))}</td>
-        <td class="right" style="${pm.pending > 0 ? 'color:#b91c1c;font-weight:800;' : 'color:#64748b;'}">${esc(
-        money(pm.pending)
-      )}</td>
-      </tr>`
-    )
-    .join('');
-
-  const designRows = summary.byDesign
-    .map(
-      (d, idx) => `
-      <tr>
-        <td class="center bold">${idx + 1}</td>
-        <td><span class="badge-size">${esc(d.code)}</span></td>
-        <td class="bold">${esc(d.name)}</td>
-        <td class="center">${d.ordersCount}</td>
-        <td class="center bold">${d.qty} uds</td>
-        <td class="right bold">${esc(money(d.revenue))}</td>
-      </tr>`
-    )
-    .join('');
-
-  const colorRows = summary.byColor
-    .map(
-      (c) => `
-      <tr>
-        <td>
-          <span class="swatch" style="background:${esc(c.hex)}"></span>
-          <span class="bold">${esc(c.name)}</span>
-        </td>
-        <td class="right bold">${c.qty} uds</td>
-      </tr>`
-    )
-    .join('');
-
-  const sizeRows = settings.sizes
-    .map((sz) => {
-      const q = summary.bySize.find(([s]) => s === sz)?.[1] || 0;
-      return `
-      <tr>
-        <td class="bold">${esc(sz)}</td>
-        <td class="right bold">${q} uds</td>
-      </tr>`;
-    })
-    .join('');
-
-  const bodyHtml = `
-    <div class="header">
-      <div>
-        <h1>${esc(settings.storeName || 'Creativos Gift Shop')} · Reporte Financiero y Arqueo de Caja</h1>
-        <div class="sub">Período: <strong>${esc(periodLabel)}</strong> · ${esc(
-    [settings.storeAddress, settings.storeCity, settings.storePhone].filter(Boolean).join(' · ')
-  )}</div>
-      </div>
-      <div class="right">
-        <div class="bold">Impreso el</div>
-        <div class="sub">${esc(fmtDateTime(Date.now()))}</div>
-      </div>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi">
-        <div class="lbl">Total Vendido</div>
-        <div class="val" style="color:#15803d;">${esc(money(summary.total))}</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Cobrado en Caja</div>
-        <div class="val">${esc(money(summary.collected))}</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Saldo por Cobrar</div>
-        <div class="val" style="color:#dc2626;">${esc(money(summary.pending))}</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Prendas / Pedidos</div>
-        <div class="val">${summary.units} uds (${summary.count} ped.)</div>
-      </div>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi">
-        <div class="lbl">Venta Prendas (Sin Envío)</div>
-        <div class="val">${esc(money(summary.garmentRevenue))}</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Envíos Facturados</div>
-        <div class="val">${esc(money(summary.shippingTotal))}</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Costo Camisas en Blanco</div>
-        <div class="val" style="color:#b45309;">${esc(money(summary.garmentCostTotal))}</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">Ganancia Bruta Estimada</div>
-        <div class="val" style="color:${summary.grossProfit >= 0 ? '#15803d' : '#dc2626'};">${esc(
-    money(summary.grossProfit)
-  )}</div>
-      </div>
-    </div>
-
-    ${
-      pmRows
-        ? `
-      <h2>💳 Arqueo de Caja por Método de Pago</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Método de Pago</th>
-            <th class="center">Pedidos</th>
-            <th class="right">Total Facturado</th>
-            <th class="right">Cobrado</th>
-            <th class="right">Por Cobrar</th>
-          </tr>
-        </thead>
-        <tbody>${pmRows}</tbody>
-      </table>`
-        : ''
-    }
-
-    ${
-      designRows
-        ? `
-      <h2>🎨 Ranking de Diseños / Estilos Más Vendidos</h2>
-      <table>
-        <thead>
-          <tr>
-            <th class="center">#</th>
-            <th>Código</th>
-            <th>Diseño / Estilo</th>
-            <th class="center">Pedidos</th>
-            <th class="center">Unidades</th>
-            <th class="right">Ventas</th>
-          </tr>
-        </thead>
-        <tbody>${designRows}</tbody>
-      </table>`
-        : ''
-    }
-
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
-      <div>
-        <h2>👕 Unidades por Talla</h2>
-        <table>
-          <thead><tr><th>Talla</th><th class="right">Cantidad</th></tr></thead>
-          <tbody>${sizeRows}</tbody>
-        </table>
-      </div>
-      <div>
-        <h2>🎨 Unidades por Color</h2>
-        <table>
-          <thead><tr><th>Color</th><th class="right">Cantidad</th></tr></thead>
-          <tbody>${colorRows}</tbody>
-        </table>
-      </div>
-    </div>
-  `;
-
-  openPrintDocument(`Reporte y Arqueo (${periodLabel}) - ${settings.storeName}`, bodyHtml);
-}
-
 

@@ -84,10 +84,10 @@ export function isCustomOrderSpec(spec: {
   return Boolean(spec.photo || spec.photoId || spec.designId || spec.designName || spec.workType);
 }
 
-/** Precios del carrito respetan precio unitario según tipo de prenda (Lisa vs Personalizada) y productos generales. */
+/** Precios del carrito respetan precio unitario según tipo de prenda (Lisa vs Personalizada). */
 export function repriceCart(lines: CartLine[], settings: Settings, brands: Brand[]): CartLine[] {
   return lines.map((l) => {
-    if (l.manualPrice || l.isGeneralProduct || l.productId) return l;
+    if (l.manualPrice) return l;
     const isCustomLine = isCustomOrderSpec(l);
     const p = isCustomLine
       ? customPrice(settings)
@@ -208,26 +208,3 @@ export function contrastText(hex: string): string {
   const b = parseInt(h.slice(4, 6), 16);
   return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#111827' : '#ffffff';
 }
-
-export const DEFAULT_PRODUCT_CATEGORIES = [
-  'Gorras',
-  'Tazas y Termos',
-  'Sudaderas / Hoodies',
-  'Accesorios',
-  'Regalos',
-  'Sublimación',
-  'Otros'
-] as const;
-
-export function activeProducts(state: AppState): import('./types').GeneralProduct[] {
-  return (state.products || [])
-    .filter((p) => p && !p.deleted)
-    .toSorted((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
-}
-
-export function lowProductStockList(state: AppState): import('./types').GeneralProduct[] {
-  return activeProducts(state).filter(
-    (p) => p.stock > 0 && p.stock <= Math.max(1, p.minStock || 5)
-  );
-}
-

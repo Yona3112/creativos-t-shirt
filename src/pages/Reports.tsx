@@ -7,7 +7,6 @@ import { STATUS_LABEL } from '../lib/actions';
 import { downloadText, toCSV } from '../lib/csv';
 import { ColorDot, Empty, toast } from '../components/ui';
 import { WorkshopPdfModal } from '../components/WorkshopPdfModal';
-import { printSalesSummaryReport } from '../lib/printReports';
 import type { CatalogDesign, Order } from '../lib/types';
 
 function resolveOrderItemDesign(
@@ -16,12 +15,6 @@ function resolveOrderItemDesign(
   hasAnyItemDesign: boolean,
   catalogMap: Map<string, CatalogDesign>
 ): { code: string; name: string } {
-  if (it.isGeneralProduct || it.productId) {
-    const code = (it.sku || it.designCode || 'PRD').trim();
-    const cat = (it.productCategory || it.brandName || '').trim();
-    const name = `🎁 ${it.colorName || it.designName || 'Producto'}${cat ? ` (${cat})` : ''}`;
-    return { code, name };
-  }
   const itemHasOwn = Boolean(it.designId || it.designCode || it.designName || it.photoId);
   if (itemHasOwn) {
     const cat = it.designId ? catalogMap.get(it.designId) : undefined;
@@ -123,7 +116,6 @@ export default function Reports() {
     >();
 
     const brandCostMap = new Map(state.brands.map((b) => [b.id, b.cost || 0]));
-    const productCostMap = new Map((state.products || []).map((p) => [p.id, p.cost || 0]));
 
     for (const o of orders) {
       total += o.total;
@@ -149,12 +141,7 @@ export default function Reports() {
       for (const it of o.items) {
         units += it.qty;
         const lineRev = it.qty * it.unitPrice;
-        const unitCost =
-          it.unitCost !== null && it.unitCost !== undefined
-            ? it.unitCost
-            : it.productId
-              ? productCostMap.get(it.productId) || 0
-              : brandCostMap.get(it.brandId) || 0;
+        const unitCost = brandCostMap.get(it.brandId) || 0;
         garmentCostTotal += it.qty * unitCost;
         bySize.set(it.size, (bySize.get(it.size) || 0) + it.qty);
         byBrand.set(it.brandName, (byBrand.get(it.brandName) || 0) + it.qty);
@@ -201,11 +188,10 @@ export default function Reports() {
       byDesign: Array.from(byDesign.values()).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue),
       byPaymentMethod: Array.from(byPaymentMethod.values()).sort((a, b) => b.collected - a.collected || b.total - a.total)
     };
-  }, [orders, catalogMap, state.brands, state.products]);
+  }, [orders, catalogMap, state.brands]);
 
   const exportCsv = () => {
     const brandCostMap = new Map(state.brands.map((b) => [b.id, b.cost || 0]));
-    const productCostMap = new Map((state.products || []).map((p) => [p.id, p.cost || 0]));
     const rows: (string | number)[][] = [
       [
         'Folio',
@@ -216,13 +202,13 @@ export default function Reports() {
         'Código Diseño',
         'Nombre Diseño / Estilo',
         'Trabajo',
-        'Marca / Categoría',
-        'Color / Producto',
-        'Talla / Variante',
+        'Marca',
+        'Color',
+        'Talla',
         'Cantidad',
         'Precio Unitario (L)',
         'Subtotal Línea (L)',
-        'Costo Mercadería (L)',
+        'Costo Camisas (L)',
         'Envío Pedido (L)',
         'Total Pedido (L)',
         'Anticipo (L)',
@@ -238,13 +224,7 @@ export default function Reports() {
       );
       for (const it of o.items) {
         const resolved = resolveOrderItemDesign(o, it, hasAnyItemDesign, catalogMap);
-        const unitCost =
-          it.unitCost !== null && it.unitCost !== undefined
-            ? it.unitCost
-            : it.productId
-              ? productCostMap.get(it.productId) || 0
-              : brandCostMap.get(it.brandId) || 0;
-        const lineCost = it.qty * unitCost;
+        const lineCost = it.qty * (brandCostMap.get(it.brandId) || 0);
         rows.push([
           folioLabel(o.folio),
           fmtDateTime(o.createdAt),
@@ -321,24 +301,9 @@ export default function Reports() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
-            type="button"
             className="btn-primary w-full"
-            onClick={() =>
-              printSalesSummaryReport(
-                state.settings,
-                preset === 'hoy' ? `Hoy (${today})` : `${range.startKey} a ${range.endKey}`,
-                summary
-              )
-            }
-            disabled={orders.length === 0}
-          >
-            🖨️ Imprimir Reporte y Arqueo
-          </button>
-          <button
-            type="button"
-            className="btn-soft w-full"
             onClick={() =>
               setPdfModal({
                 orders,
@@ -350,9 +315,9 @@ export default function Reports() {
             }
             disabled={orders.length === 0}
           >
-            📄 PDF Fichas de Taller ({orders.length})
+            📄 PDF / Imprimir Pedidos ({orders.length})
           </button>
-          <button type="button" className="btn-soft w-full" onClick={exportCsv} disabled={orders.length === 0}>
+          <button className="btn-soft w-full" onClick={exportCsv} disabled={orders.length === 0}>
             📥 Exportar a CSV
           </button>
         </div>
