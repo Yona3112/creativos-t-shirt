@@ -2,168 +2,42 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer base {
-  html {
-    -webkit-tap-highlight-color: transparent;
-    -webkit-text-size-adjust: 100%;
-  }
-  ::selection {
-    background-color: #0f172a;
-    color: #ffffff;
-  }
-  body {
-    @apply bg-[#F5F5F7] text-slate-900 antialiased;
-    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
-    overscroll-behavior-y: contain;
-  }
-  /* iOS: 16px mínimo evita el zoom automático */
-  input,
-  select,
-  textarea {
-    font-size: 16px !important;
-  }
-  button {
-    touch-action: manipulation;
-  }
-  table,
-  input[type='number'],
-  .tabular-nums {
-    font-variant-numeric: tabular-nums;
-  }
-  input[type='number']::-webkit-inner-spin-button,
-  input[type='number']::-webkit-outer-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-  input[type='number'] {
-    -moz-appearance: textfield;
-  }
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: rgba(15, 23, 42, 0.16);
-    border-radius: 9999px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgba(15, 23, 42, 0.3);
-  }
+:root {
+  --primary-color: #4f46e5;
 }
 
-@layer components {
-  .btn {
-    @apply inline-flex min-h-[44px] select-none items-center justify-center gap-2 rounded-2xl px-4 font-semibold transition duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 disabled:opacity-40 disabled:active:scale-100;
-  }
-  .btn-primary {
-    @apply btn bg-slate-900 text-white shadow-[0_1px_2px_rgba(15,23,42,0.12),0_4px_12px_rgba(15,23,42,0.12)] hover:bg-slate-800;
-  }
-  .btn-success {
-    @apply btn bg-emerald-600 text-white shadow-sm hover:bg-emerald-700;
-  }
-  .btn-danger {
-    @apply btn bg-rose-600 text-white hover:bg-rose-700;
-  }
-  .btn-soft {
-    @apply btn border border-slate-200/90 bg-white text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-slate-300 hover:bg-slate-50;
-  }
-  .btn-ghost {
-    @apply btn border border-slate-200/80 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50;
-  }
-  .btn-icon {
-    @apply inline-flex h-11 w-11 shrink-0 select-none items-center justify-center rounded-2xl text-lg font-bold transition duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 disabled:opacity-40;
-  }
-  .input {
-    @apply block min-h-[44px] w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-base text-slate-900 outline-none transition duration-150 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:ring-2 focus:ring-slate-900/10;
-  }
-  .label {
-    @apply mb-1 block text-xs font-semibold tracking-tight text-slate-600;
-  }
-  .card {
-    @apply rounded-[24px] border border-slate-200/85 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_8px_24px_-4px_rgba(15,23,42,0.05)];
-  }
-  .chip {
-    @apply inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl border px-3.5 font-semibold transition duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/15;
-  }
-  .chip-on {
-    @apply border-slate-900 bg-slate-900 text-white shadow-sm;
-  }
-  .chip-off {
-    @apply border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/60;
-  }
-  .section-title {
-    @apply mb-2 text-xs font-bold uppercase tracking-wider text-slate-500;
-  }
-  .no-scrollbar::-webkit-scrollbar {
-    display: none;
-  }
-  .no-scrollbar {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-}
+.bg-primary { background-color: var(--primary-color); }
+.text-primary { color: var(--primary-color); }
+.border-primary { border-color: var(--primary-color); }
 
-.safe-top {
-  padding-top: env(safe-area-inset-top);
+/* Scoped Camisas 3D Studio helpers */
+.tshirt-studio-scope .card {
+  @apply rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-sm;
 }
-.safe-bottom {
-  padding-bottom: calc(env(safe-area-inset-bottom) + 1rem);
+.tshirt-studio-scope .label {
+  @apply mb-1 block text-xs font-bold text-slate-600;
 }
-
-@keyframes catalogFloat {
-  0%,
-  100% {
-    transform: translateY(0px) rotate(0deg);
-  }
-  50% {
-    transform: translateY(-4px) rotate(0.5deg);
-  }
+.tshirt-studio-scope .input {
+  @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900;
 }
-
-@keyframes studioAuraPulse {
-  0%,
-  100% {
-    transform: scale(0.96);
-    opacity: 0.28;
-  }
-  50% {
-    transform: scale(1.06);
-    opacity: 0.44;
-  }
+.tshirt-studio-scope .btn {
+  @apply inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition active:scale-95 disabled:opacity-50;
 }
-
-@keyframes floorShadowBreath {
-  0%,
-  100% {
-    transform: scaleX(0.95) scaleY(1);
-    opacity: 0.22;
-  }
-  50% {
-    transform: scaleX(1.06) scaleY(1.08);
-    opacity: 0.34;
-  }
+.tshirt-studio-scope .btn-primary {
+  @apply inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 active:scale-95 disabled:opacity-50;
 }
-
-.catalog-card-motion {
-  animation: catalogFloat 3.6s ease-in-out infinite;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.22s ease;
+.tshirt-studio-scope .btn-soft {
+  @apply inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-200 active:scale-95 disabled:opacity-50;
 }
-
-.catalog-card-motion:hover {
-  animation-play-state: paused;
-  transform: translateY(-6px) scale(1.045) !important;
+.tshirt-studio-scope .btn-ghost {
+  @apply inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 active:scale-95 disabled:opacity-50;
 }
-
-.studio-aura-pulse {
-  animation: studioAuraPulse 4.2s ease-in-out infinite;
+.tshirt-studio-scope .chip {
+  @apply inline-flex items-center justify-center rounded-xl border px-3 py-2 text-xs font-bold transition;
 }
-
-.floor-shadow-breath {
-  animation: floorShadowBreath 3.4s ease-in-out infinite;
+.tshirt-studio-scope .chip-on {
+  @apply border-slate-900 bg-slate-900 text-white;
+}
+.tshirt-studio-scope .chip-off {
+  @apply border-slate-200 bg-white text-slate-700 hover:bg-slate-50;
 }

@@ -16,14 +16,14 @@ import {
   setStockAbsolute,
   updateOrderDetails,
   voidStockEntry
-} from '../src/lib/actions';
+} from '../src/tshirt/lib/actions';
 import {
   computeStock,
   lowColorStockList,
   negativeStockList,
   vkey
-} from '../src/lib/inventory';
-import { compactMovements, mergeStates, normalize } from '../src/lib/merge';
+} from '../src/tshirt/lib/inventory';
+import { compactMovements, mergeStates, normalize } from '../src/tshirt/lib/merge';
 import {
   buildPublicCatalog,
   buildThemeShareUrl,
@@ -32,16 +32,18 @@ import {
   parseStorefrontHash,
   resolveCampaignName,
   resolveMockupScene
-} from '../src/lib/publicCatalog';
+} from '../src/tshirt/lib/publicCatalog';
 import {
   isWebPreviewPhotoId,
   WEB_PREVIEW_SUFFIX,
   webPreviewPhotoId
-} from '../src/lib/image';
-import { createInitialState } from '../src/lib/seed';
-import { getState, replaceState, update } from '../src/lib/store';
-import { dayKey } from '../src/lib/time';
-import type { CartLine } from '../src/lib/types';
+} from '../src/tshirt/lib/image';
+import { createInitialState } from '../src/tshirt/lib/seed';
+import { getState, replaceState, update } from '../src/tshirt/lib/store';
+import { dayKey } from '../src/tshirt/lib/time';
+import type { CartLine } from '../src/tshirt/lib/types';
+import { computeTShirtPeriodMetrics, isCgsSarMirrorSale } from '../src/lib/unifiedMetrics';
+import { buildSingleLabelZpl, buildSingleLabelTspl } from '../src/services/labelPrinter';
 
 const BRAND_ID = 'b-bc';
 const COLOR_BLACK = 'c-bc-negro';
@@ -795,3 +797,99 @@ test('23. webPreviewPhotoId es idempotente, no colisiona con maestros y buildPub
   assert.equal(entry!.photoId, masterId);
   assert.equal(isWebPreviewPhotoId(entry!.photoId), false);
 });
+
+test('24. Caja Única: abono inicial + liquidación posterior en balancePaidAt se acreditan al corte correcto sin doble conteo SAR', () => {
+  const t0 = 1700000000000;
+  const tCut = t0 + 86400000; // corte al día siguiente
+  const tPay = tCut + 3600000; // liquidación después del corte
+  const state = createInitialState();
+  state.orders = [
+    {
+      id: 'ord-cgs-1',
+      folio: 101,
+      createdAt: t0,
+      updatedAt: tPay,
+      customerName: 'María López',
+      customerPhone: '99887766',
+      status: 'entregado',
+      items: [],
+      subtotal: 100000,
+      discount: 0,
+      shippingCost: 0,
+      total: 100000, // L 1,000.00
+      deposit: 100000, // ya liquidado
+      initialPaymentMethod: 'Efectivo',
+      paymentMethod: 'Transferencia',
+      balancePaidAt: tPay,
+      balancePaidAmount: 60000, // L 600 liquidados después del corte
+      balancePaymentMethod: 'Transferencia',
+      notes: ''
+    } as any
+  ];
+
+  // Corte 1 (antes de tCut): solo debe contar el anticipo inicial de L 400 en Efectivo
+  const beforeCut = computeTShirtPeriodMetrics(state, { startMs: t0 - 1000, endMs: tCut });
+  assert.equal(beforeCut.periodCash, 400);
+  assert.equal(beforeCut.periodTransfer, 0);
+  assert.equal(beforeCut.periodTotalCollected, 400);
+
+  // Corte 2 (después de tCut): solo debe contar la liquidación de L 600 en Transferencia
+  const afterCut = computeTShirtPeriodMetrics(state, { startMs: tCut });
+  assert.equal(afterCut.periodCash, 0);
+  assert.equal(afterCut.periodTransfer, 600);
+  assert.equal(afterCut.periodTotalCollected, 600);
+
+  // Espejo SAR emitido desde Camisas 3D se detecta para excluirlo de Caja/Dashboard
+  assert.equal(isCgsSarMirrorSale({ originalQuoteId: 'cgs-order:ord-cgs-1' }), true);
+  assert.equal(isCgsSarMirrorSale({ originalQuoteId: 'quote-123' }), false);
+  assert.equal(isCgsSarMirrorSale({}), false);
+});
+
+test('25. snapshotBalances preserva el stock exacto tras archivar movimientos históricos en cgs_archive', () => {
+  const base = createInitialState();
+  base.snapshotBalances = { [KEY_M]: 15 };
+  base.lastArchivedAt = 1700000005000;
+  base.movements = [{ id: 'm-new', key: KEY_M, delta: -3, reason: 'venta', at: 1700000010000 }];
+
+  const { stock, everStocked } = computeStock(base);
+  assert.equal(stock.get(KEY_M), 12);
+  assert.equal(everStocked.has(KEY_M), true);
+
+  const normalized = normalize(base);
+  assert.equal(normalized.snapshotBalances?.[KEY_M], 15);
+  assert.equal(normalized.lastArchivedAt, 1700000005000);
+});
+
+test('26. Motor térmico 4x6 genera comandos ZPL II y TSPL válidos con código de barras y datos de envío', () => {
+  const label = {
+    source: 'tshirt' as const,
+    storeName: 'Creativos Gift Shop',
+    storePhone: '9999-0000',
+    folioLabel: 'CGS-0099',
+    rawFolio: 'CGS-0099',
+    dateStr: '23/12/2026',
+    carrier: 'Boxful',
+    trackingNumber: 'BXF-998877',
+    recipientName: 'Carlos Mejía',
+    recipientPhone: '8877-6655',
+    recipientAddress: 'Col. Kennedy, Bloque 4, Tegucigalpa',
+    totalUnits: 2,
+    itemsSummary: ['2x Camisa DTF M Negra'],
+    totalFormatted: 'L 700.00',
+    balanceAmount: 0,
+    balanceFormatted: 'L 0.00',
+    paymentStatus: 'PAGADO 100%',
+    notes: 'Entregar por la tarde'
+  };
+
+  const zpl = buildSingleLabelZpl(label, 1);
+  assert.ok(zpl.startsWith('^XA') && zpl.includes('^XZ'));
+  assert.ok(zpl.includes('BXF-998877'));
+  assert.ok(zpl.includes('CARLOS') || zpl.includes('Carlos'));
+
+  const tspl = buildSingleLabelTspl(label, '4x6', 2);
+  assert.ok(tspl.includes('SIZE 100 mm, 150 mm'));
+  assert.ok(tspl.includes('BARCODE'));
+  assert.ok(tspl.includes('PRINT 2,1'));
+});
+

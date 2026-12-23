@@ -491,6 +491,12 @@ export function normalize(s: Partial<AppState> | null | undefined): AppState {
     catalogDesigns: cleanDesigns,
     readyMadeStock: rawReadyMade,
     stockEntries,
+    ...(s.snapshotBalances && Object.keys(s.snapshotBalances).length > 0
+      ? { snapshotBalances: { ...s.snapshotBalances } }
+      : {}),
+    ...(typeof s.lastArchivedAt === 'number' && s.lastArchivedAt > 0
+      ? { lastArchivedAt: s.lastArchivedAt }
+      : {}),
     _by: s._by,
     _at: s._at
   };
@@ -602,6 +608,10 @@ export function mergeStates(local: AppState, remote: AppState): AppState {
   const stockEntries = mergeEntities(local.stockEntries || [], remote.stockEntries || []);
   const orders = fixFolios(mergeEntities(local.orders, remote.orders));
   const readyMadeStock = mergeReadyMade(local.readyMadeStock || [], remote.readyMadeStock || []);
+  const localArch = local.lastArchivedAt || 0;
+  const remoteArch = remote.lastArchivedAt || 0;
+  const winningSnapshot = remoteArch > localArch ? remote.snapshotBalances : (local.snapshotBalances || remote.snapshotBalances);
+  const winningLastArchivedAt = Math.max(localArch, remoteArch) || undefined;
   return normalize({
     version: 1,
     settings: mergeSettings(local.settings, remote.settings),
@@ -617,6 +627,8 @@ export function mergeStates(local: AppState, remote: AppState): AppState {
     catalogDesigns: mergeEntities(local.catalogDesigns || [], remote.catalogDesigns || []),
     readyMadeStock,
     stockEntries,
+    ...(winningSnapshot ? { snapshotBalances: winningSnapshot } : {}),
+    ...(winningLastArchivedAt ? { lastArchivedAt: winningLastArchivedAt } : {}),
     _by: local._by,
     _at: Math.max(local._at || 0, remote._at || 0)
   });
@@ -634,6 +646,8 @@ export function contentSignature(s: AppState): string {
     movements: byId(s.movements),
     catalogDesigns: byId(s.catalogDesigns || []),
     readyMadeStock: byId(s.readyMadeStock || []),
-    stockEntries: byId(s.stockEntries || [])
+    stockEntries: byId(s.stockEntries || []),
+    snapshotBalances: s.snapshotBalances || null,
+    lastArchivedAt: s.lastArchivedAt || 0
   });
 }

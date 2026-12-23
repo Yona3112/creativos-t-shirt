@@ -4,85 +4,209 @@ rules_version = '2';
 // Assumed Data Model
 // ===============================================================
 //
-// Application: Creativos Gift T-Shirt POS
+// Application: Creativos Gift POS + Creativos T-Shirt (Unified on Firebase)
+// Project: creativos-t-shirt
 //
-// Collection: cgs_sync
-// Document ID: app_state
-// Description: Snapshot central del estado del negocio (inventario, órdenes, catálogo, clientes, configuración)
-// Fields:
-//   - payload: map (required)
-//       - version: int (required, == 1)
-//       - settings: map (required)
-//       - brands: list (required)
-//       - colors: list (required)
-//       - customers: list (required)
-//       - orders: list (required)
-//       - movements: list (required)
-//       - catalogDesigns: list (optional)
-//       - _by: string (optional, max 150 chars)
-//       - _at: int / float (optional)
-//   - updated_at: string (required, max 100 chars, ISO timestamp)
+// 1. T-Shirt Collections:
+//    - cgs_sync/app_state: { payload: AppState (version==1, settings, brands, colors, customers, orders, movements, catalogDesigns?, readyMadeStock?, stockEntries?, snapshotBalances?, lastArchivedAt?, _by?, _at?), updated_at: string, updated_by?: string }
+//        * Create restricted to Admin; Update restricted to POS staff with global payload.settings immutable for non-admins
+//    - cgs_sync/ping: { ping: number > 0 }
+//    - cgs_archive/{archiveId}: { id (== archiveId), period, orders, movements, updatedAt, updatedBy? } (1 MiB auto-archiving; read/create/update POS staff, delete Admin)
+//    - cgs_web_orders/{orderId}: { id (== orderId), data (20..250000), createdAt: int > 0 }
+//        * Unauthenticated create-only queue for storefront orders; read/update/delete strictly POS staff
+//    - cgs_photos/{photoId}: { data?: string (1..950000), chunks?: int (1..50), updatedAt?: number > 0 }
+//        * Public get ONLY for 'cat_live', '*__web(__c[0-9]+)?', and public catalog design IDs (excluding 'weborder_*', 'guia-*', 'photo_client_*')
+//        * Public create ONLY for 'photo_client_*' and 'weborder_<id>' (!= 'weborder_latest'), capped at data <= 700KB and chunks <= 10
+//        * Update strictly requires POS staff auth (world-writable 'weborder_latest' retired)
+//        * List / 'guia-*' / 'photo_client_*' / all reads of 'weborder_*' require POS staff auth
+//    - cgs_catalog/{document}: Legacy read-only for POS staff
 //
-// Collection: cgs_sync
-// Document ID: ping
-// Description: Heartbeat y prueba de latencia / conectividad desde dispositivos POS
-// Fields:
-//   - ping: int / float (required, > 0)
-//
-// Collection: cgs_photos
-// Document ID: {photoId} (diseños, comprobantes, vitrina 'cat_live', pedidos web y chunks '_c*')
-// Description: Almacenamiento de imágenes de diseños (Base64) y payloads del catálogo público
-// Fields:
-//   - data: string (optional, 1..950000 chars) - Slice Base64 o JSON serializado
-//   - chunks: int (optional, 1..50) - Número de fragmentos en imágenes grandes
-//   - updatedAt: int / float (optional, > 0)
-//   * Invariante de seguridad: Debe contener obligatoriamente 'data' o 'chunks'
-//
-// Collection: cgs_catalog (Legacy / fallback)
-// Document ID: {document}
-// Description: Solo lectura pública para compatibilidad, escritura deshabilitada
+// 2. Gift POS Collections (pos_* — Authenticated POS Staff / Admin RBAC):
+//    - pos_users/{uid}: { id (== uid), firebaseUid?, legacyId?, name, email, role ('admin'|'vendedor'), branchId, active, createdAt?, updatedAt? } (NO passwords!)
+//    - pos_staff_directory/{uid}: { id (== uid), name, role, branchId, active, updatedAt? } (No PII emails)
+//    - pos_settings/{docId}: Operational company & SAR settings + boxfulSandbox (NO secret API keys or masterPassword)
+//    - pos_settings_private/{docId}: Admin-only secrets (masterPasswordHash/masterPassword, geminiApiKey, boxfulApiKey, boxfulSandbox, supabaseUrl, supabaseKey)
+//    - pos_counters/{counterId}: Atomic monotonic counters ('sar_invoice', 'ticket', 'quote', 'product_code')
+//    - pos_products/{productId}: Catalog items & combos (vendedor can only update stock+updatedAt during sales)
+//    - pos_categories/{catId}, pos_branches/{branchId}, pos_promotions/{promoId}, pos_suppliers/{supId}, pos_consumables/{conId}
+//    - pos_customers/{customerId}, pos_sales/{saleId}, pos_quotes/{quoteId}, pos_credits/{creditId}, pos_credit_notes/{cnId}
+//    - pos_expenses/{expenseId}, pos_cash_cuts/{cutId}
+//    - pos_inventory_history/{moveId}, pos_price_history/{entryId}, pos_order_tracking/{trackingId}, pos_audit_logs/{logId} (append-only)
+//    - pos_sale_attachments/{attId}: Parent metadata/inline doc OR chunk doc (${id}__c${i} with parentId/chunkIndex/data and NO sale_id), <= 900KB per doc, never subscribed via onSnapshot
 //
 // ===============================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ===============================================================
-    // Helper Functions
-    // ===============================================================
-
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // ===============================================================
-    // Domain Validators (Validator Function Pattern)
-    // ===============================================================
-
-    // Validador de app_state para sincronización offline-first POS
-    function isValidAppState(data) {
-      return data.keys().hasAll(['payload', 'updated_at']) &&
-             data.keys().hasOnly(['payload', 'updated_at']) &&
-             data.updated_at is string &&
-             data.updated_at.size() >= 10 &&
-             data.updated_at.size() <= 100 &&
-             data.payload is map &&
-             data.payload.keys().hasAll(['version', 'settings', 'brands', 'colors', 'customers', 'orders', 'movements']) &&
-             data.payload.version is int &&
-             data.payload.version == 1 &&
-             data.payload.settings is map &&
-             data.payload.brands is list &&
-             data.payload.colors is list &&
-             data.payload.customers is list &&
-             data.payload.orders is list &&
-             data.payload.movements is list &&
-             (!('catalogDesigns' in data.payload) || data.payload.catalogDesigns is list) &&
-             (!('readyMadeStock' in data.payload) || data.payload.readyMadeStock is list) &&
-             (!('_by' in data.payload) || (data.payload._by is string && data.payload._by.size() <= 150)) &&
-             (!('_at' in data.payload) || (data.payload._at is int || data.payload._at is float));
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Validador de ping de conectividad
+    function userDocPath() {
+      return /databases/$(database)/documents/pos_users/$(request.auth.uid);
+    }
+
+    function hasActivePosUser() {
+      return isAuthenticated() &&
+             exists(userDocPath()) &&
+             get(userDocPath()).data.active == true;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (request.auth.token.role == 'admin') ||
+        (hasActivePosUser() && get(userDocPath()).data.role == 'admin')
+      );
+    }
+
+    function isPosStaff() {
+      return isAuthenticated() && (
+        (request.auth.token.role in ['admin', 'vendedor']) ||
+        (hasActivePosUser() && get(userDocPath()).data.role in ['admin', 'vendedor'])
+      );
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             (request.resource.data[field] is string &&
+              request.resource.data[field].size() >= minLen &&
+              request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidNumber(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidOptionalNumber(field, minVal, maxVal) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             isValidNumber(request.resource.data[field], minVal, maxVal);
+    }
+
+    function isValidOptionalBool(field) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             request.resource.data[field] is bool;
+    }
+
+    function isValidOptionalList(field, maxLen) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             (request.resource.data[field] is list && request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalMap(field) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             request.resource.data[field] is map;
+    }
+
+    function isValidTimestampOrIso(val) {
+      return val is timestamp || (val is string && val.size() >= 8 && val.size() <= 64);
+    }
+
+    function isValidOptionalTimestampOrIso(field) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             isValidTimestampOrIso(request.resource.data[field]);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 5 &&
+             email.size() <= 150 &&
+             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidAppStatePayload(p) {
+      return p is map &&
+             p.keys().hasAll(['version', 'settings', 'brands', 'colors', 'customers', 'orders', 'movements']) &&
+             p.keys().hasOnly([
+               'version', 'settings', 'brands', 'colors', 'customers', 'orders', 'movements',
+               'catalogDesigns', 'readyMadeStock', 'stockEntries', 'snapshotBalances', 'lastArchivedAt',
+               '_by', '_at'
+             ]) &&
+             p.version is int &&
+             p.version == 1 &&
+             p.settings is map &&
+             p.brands is list &&
+             p.colors is list &&
+             p.customers is list &&
+             p.orders is list &&
+             p.movements is list &&
+             (!('catalogDesigns' in p) || p.catalogDesigns is list) &&
+             (!('readyMadeStock' in p) || p.readyMadeStock is list) &&
+             (!('stockEntries' in p) || p.stockEntries is list) &&
+             (!('snapshotBalances' in p) || p.snapshotBalances is map) &&
+             (!('lastArchivedAt' in p) || p.lastArchivedAt is int) &&
+             (!('_by' in p) || validStr(p._by, 0, 150)) &&
+             (!('_at' in p) || (p._at is int || p._at is float));
+    }
+
+    function isValidAppState(data) {
+      return data.keys().hasAll(['payload', 'updated_at']) &&
+             data.keys().hasOnly(['payload', 'updated_at', 'updated_by']) &&
+             validStr(data.updated_at, 10, 100) &&
+             (!('updated_by' in data) || validStr(data.updated_by, 1, 150)) &&
+             isValidAppStatePayload(data.payload);
+    }
+
+    function isValidCgsArchive(data, archiveId) {
+      return archiveId.size() >= 4 &&
+             archiveId.size() <= 64 &&
+             archiveId.matches('^[A-Za-z0-9_-]+$') &&
+             data.keys().hasAll(['id', 'period', 'orders', 'movements', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'period', 'orders', 'movements', 'updatedAt', 'updatedBy']) &&
+             data.id is string &&
+             data.id == archiveId &&
+             data.period is string &&
+             data.period.size() >= 4 &&
+             data.period.size() <= 32 &&
+             data.orders is list &&
+             data.movements is list &&
+             data.updatedAt is string &&
+             data.updatedAt.size() >= 10 &&
+             data.updatedAt.size() <= 40 &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidWebOrderDoc(data, orderId) {
+      return orderId.size() >= 6 &&
+             orderId.size() <= 120 &&
+             orderId.matches('^[A-Za-z0-9._-]+$') &&
+             data.keys().hasAll(['id', 'data', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'data', 'createdAt']) &&
+             data.id is string &&
+             data.id == orderId &&
+             data.data is string &&
+             data.data.size() >= 20 &&
+             data.data.size() <= 250000 &&
+             data.createdAt is int &&
+             data.createdAt > 0;
+    }
+
     function isValidPing(data) {
       return data.keys().hasOnly(['ping']) &&
              'ping' in data &&
@@ -90,7 +214,6 @@ service cloud.firestore {
              data.ping > 0;
     }
 
-    // Validador de fotos, chunks y catálogo público
     function isValidPhoto(data) {
       return data.keys().hasOnly(['data', 'chunks', 'updatedAt']) &&
              ('data' in data || 'chunks' in data) &&
@@ -99,43 +222,668 @@ service cloud.firestore {
              (!('updatedAt' in data) || ((data.updatedAt is int || data.updatedAt is float) && data.updatedAt > 0));
     }
 
-    // ===============================================================
-    // Collection Rules
-    // ===============================================================
+    function isPublicWebOrderCreateId(photoId) {
+      return photoId.matches('^photo_client_[A-Za-z0-9._-]{4,100}$') ||
+             (photoId.matches('^weborder_[A-Za-z0-9._-]{4,100}$') && photoId != 'weborder_latest');
+    }
 
-    // 1. Sincronización de estado POS (cgs_sync)
+    function isValidPosUser(data) {
+      return hasRequiredFields(['id', 'name', 'email', 'role', 'branchId', 'active']) &&
+             hasOnlyAllowedFields([
+               'id', 'firebaseUid', 'legacyId', 'name', 'email', 'role',
+               'branchId', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 128) &&
+             isValidOptionalString('firebaseUid', 1, 128) &&
+             isValidOptionalString('legacyId', 1, 120) &&
+             validStr(data.name, 1, 120) &&
+             isValidEmail(data.email) &&
+             data.role in ['admin', 'vendedor'] &&
+             validStr(data.branchId, 1, 80) &&
+             data.active is bool &&
+             isValidOptionalTimestampOrIso('createdAt') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidStaffDirectory(data) {
+      return hasRequiredFields(['id', 'name', 'role', 'branchId', 'active']) &&
+             hasOnlyAllowedFields(['id', 'name', 'role', 'branchId', 'active', 'updatedAt']) &&
+             validStr(data.id, 1, 128) &&
+             validStr(data.name, 1, 120) &&
+             data.role in ['admin', 'vendedor'] &&
+             validStr(data.branchId, 1, 80) &&
+             data.active is bool &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSettings(data) {
+      return hasRequiredFields(['id', 'name']) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'rtn', 'address', 'phone', 'email', 'whatsappNumber',
+               'showFloatingWhatsapp', 'whatsappTemplate', 'cai', 'billingRangeStart',
+               'billingRangeEnd', 'billingDeadline', 'currentInvoiceNumber', 'currentTicketNumber',
+               'currentProductCode', 'currentQuoteNumber', 'printerSize', 'logo',
+               'moneyPerPoint', 'pointValue', 'defaultCreditRate', 'defaultCreditTerm',
+               'creditDueDateAlertDays', 'enableCreditAlerts', 'themeColor', 'autoSync',
+               'lastBackupDate', 'lastCloudSync', 'lastCloudPush', 'logoObjectFit',
+               'thanksMessage', 'warrantyPolicy', 'returnPolicy', 'barcodeWidth',
+               'barcodeHeight', 'showLogoOnBarcode', 'barcodeLogoSize', 'legalOwnerName',
+               'legalCity', 'darkMode', 'enableBeep', 'currentSeason', 'deviceId',
+               'boxfulSandbox', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 40) &&
+             validStr(data.name, 1, 160) &&
+             isValidOptionalString('logo', 0, 900000) &&
+             isValidOptionalString('whatsappTemplate', 0, 2000) &&
+             isValidOptionalString('thanksMessage', 0, 500) &&
+             isValidOptionalString('warrantyPolicy', 0, 1000) &&
+             isValidOptionalString('returnPolicy', 0, 1000) &&
+             isValidOptionalNumber('currentInvoiceNumber', 0, 999999999) &&
+             isValidOptionalNumber('currentTicketNumber', 0, 999999999) &&
+             isValidOptionalNumber('currentProductCode', 0, 999999999) &&
+             isValidOptionalNumber('currentQuoteNumber', 0, 999999999) &&
+             isValidOptionalBool('boxfulSandbox') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSettingsPrivate(data) {
+      return hasRequiredFields(['id']) &&
+             hasOnlyAllowedFields([
+               'id', 'masterPassword', 'masterPasswordHash', 'boxfulApiKey',
+               'boxfulSandbox', 'geminiApiKey', 'supabaseUrl', 'supabaseKey', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 40) &&
+             isValidOptionalString('masterPassword', 0, 200) &&
+             isValidOptionalString('masterPasswordHash', 0, 200) &&
+             isValidOptionalString('boxfulApiKey', 0, 500) &&
+             isValidOptionalBool('boxfulSandbox') &&
+             isValidOptionalString('geminiApiKey', 0, 500) &&
+             isValidOptionalString('supabaseUrl', 0, 300) &&
+             isValidOptionalString('supabaseKey', 0, 1000) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidCounter(data) {
+      return hasRequiredFields(['id', 'value']) &&
+             hasOnlyAllowedFields(['id', 'value', 'prefix', 'updatedAt', 'updatedBy']) &&
+             validStr(data.id, 1, 40) &&
+             data.value is int &&
+             data.value >= 1 &&
+             data.value <= 999999999 &&
+             isValidOptionalString('prefix', 0, 30) &&
+             isValidOptionalString('updatedBy', 0, 128) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidProduct(data) {
+      return hasRequiredFields(['id', 'code', 'name', 'categoryId', 'price', 'cost', 'stock', 'minStock', 'isTaxable']) &&
+             hasOnlyAllowedFields([
+               'id', 'code', 'name', 'description', 'categoryId', 'price', 'cost',
+               'stock', 'minStock', 'enableLowStockAlert', 'image', 'isTaxable',
+               'providerId', 'active', 'updatedAt', 'type', 'comboItems', 'showInCatalog'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.code, 1, 60) &&
+             validStr(data.name, 1, 200) &&
+             validStr(data.categoryId, 1, 80) &&
+             isValidNumber(data.price, 0, 10000000) &&
+             isValidNumber(data.cost, 0, 10000000) &&
+             isValidNumber(data.stock, -1000000, 10000000) &&
+             isValidNumber(data.minStock, 0, 1000000) &&
+             data.isTaxable is bool &&
+             isValidOptionalString('description', 0, 2000) &&
+             isValidOptionalString('image', 0, 900000) &&
+             isValidOptionalString('providerId', 0, 100) &&
+             isValidOptionalBool('enableLowStockAlert') &&
+             isValidOptionalBool('active') &&
+             isValidOptionalBool('showInCatalog') &&
+             (!('type' in data) || data.type == null || data.type in ['standalone', 'combo']) &&
+             isValidOptionalList('comboItems', 50) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidCategory(data) {
+      return hasRequiredFields(['id', 'name', 'color', 'icon']) &&
+             hasOnlyAllowedFields(['id', 'name', 'color', 'icon', 'defaultMinStock', 'active', 'updatedAt']) &&
+             validStr(data.id, 1, 80) &&
+             validStr(data.name, 1, 120) &&
+             validStr(data.color, 0, 50) &&
+             validStr(data.icon, 0, 50) &&
+             isValidOptionalNumber('defaultMinStock', 0, 100000) &&
+             isValidOptionalBool('active') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidCustomer(data) {
+      return hasRequiredFields(['id', 'type', 'name', 'points', 'level']) &&
+             hasOnlyAllowedFields([
+               'id', 'code', 'type', 'name', 'legalRepresentative', 'email', 'phone',
+               'dni', 'rtn', 'address', 'birthDate', 'points', 'level', 'giftCoins',
+               'totalSpent', 'active', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             data.type in ['Natural', 'Juridico'] &&
+             validStr(data.name, 1, 200) &&
+             isValidNumber(data.points, 0, 100000000) &&
+             validStr(data.level, 1, 40) &&
+             isValidOptionalString('code', 0, 40) &&
+             isValidOptionalString('legalRepresentative', 0, 200) &&
+             isValidOptionalString('email', 0, 150) &&
+             isValidOptionalString('phone', 0, 40) &&
+             isValidOptionalString('dni', 0, 40) &&
+             isValidOptionalString('rtn', 0, 40) &&
+             isValidOptionalString('address', 0, 400) &&
+             isValidOptionalString('birthDate', 0, 40) &&
+             isValidOptionalNumber('giftCoins', 0, 100000000) &&
+             isValidOptionalNumber('totalSpent', 0, 1000000000) &&
+             isValidOptionalBool('active') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSale(data) {
+      return hasRequiredFields(['id', 'folio', 'date', 'items', 'subtotal', 'taxAmount', 'discount', 'total', 'paymentMethod', 'userId', 'branchId', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'folio', 'cai', 'date', 'items', 'subtotal', 'taxAmount', 'discount',
+               'total', 'cost', 'paymentMethod', 'paymentDetails', 'customerId', 'customerName',
+               'userId', 'branchId', 'status', 'pointsUsed', 'pointsMonetaryValue', 'documentType',
+               'originalQuoteId', 'fulfillmentStatus', 'shippingDetails', 'isOrder', 'deliveryDate',
+               'deposit', 'balance', 'balancePaymentDate', 'balancePaymentMethod', 'balancePaid',
+               'eventOccasion', 'eventDate', 'dedication', 'fulfillmentHistory', 'designAssets',
+               'updatedAt', 'createdAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.folio, 1, 60) &&
+             isValidTimestampOrIso(data.date) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 200 &&
+             isValidNumber(data.subtotal, 0, 100000000) &&
+             isValidNumber(data.taxAmount, 0, 100000000) &&
+             isValidNumber(data.discount, 0, 100000000) &&
+             isValidNumber(data.total, 0, 100000000) &&
+             data.paymentMethod in ['Efectivo', 'Tarjeta', 'Transferencia', 'Mixto', 'Crédito'] &&
+             validStr(data.userId, 1, 128) &&
+             validStr(data.branchId, 1, 80) &&
+             data.status in ['active', 'cancelled'] &&
+             (!('documentType' in data) || data.documentType == null || data.documentType in ['FACTURA', 'TICKET']) &&
+             (!('fulfillmentStatus' in data) || data.fulfillmentStatus == null || data.fulfillmentStatus in ['pending', 'design', 'printing', 'qc', 'production', 'ready', 'shipped', 'delivered']) &&
+             isValidOptionalMap('paymentDetails') &&
+             isValidOptionalMap('shippingDetails') &&
+             isValidOptionalList('fulfillmentHistory', 100) &&
+             isValidOptionalList('designAssets', 20) &&
+             isValidOptionalNumber('deposit', 0, 100000000) &&
+             isValidOptionalNumber('balance', 0, 100000000) &&
+             isValidOptionalNumber('balancePaid', 0, 100000000) &&
+             isValidOptionalBool('isOrder') &&
+             isValidOptionalTimestampOrIso('updatedAt') &&
+             isValidOptionalTimestampOrIso('createdAt');
+    }
+
+    function isValidQuote(data) {
+      return hasRequiredFields(['id', 'folio', 'date', 'items', 'subtotal', 'taxAmount', 'discount', 'total', 'expirationDate', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'folio', 'date', 'items', 'subtotal', 'taxAmount', 'discount', 'total',
+               'cost', 'customerId', 'customerName', 'userId', 'branchId', 'expirationDate',
+               'status', 'paymentDetails', 'pointsUsed', 'pointsMonetaryValue', 'documentType',
+               'originalQuoteId', 'fulfillmentStatus', 'shippingDetails', 'isOrder', 'deliveryDate',
+               'deposit', 'balance', 'eventOccasion', 'eventDate', 'dedication', 'createdAt', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.folio, 1, 60) &&
+             isValidTimestampOrIso(data.date) &&
+             data.items is list && data.items.size() >= 0 && data.items.size() <= 200 &&
+             isValidNumber(data.subtotal, 0, 100000000) &&
+             isValidNumber(data.taxAmount, 0, 100000000) &&
+             isValidNumber(data.discount, 0, 100000000) &&
+             isValidNumber(data.total, 0, 100000000) &&
+             validStr(data.expirationDate, 8, 40) &&
+             data.status in ['pending', 'accepted', 'expired', 'deleted'] &&
+             isValidOptionalTimestampOrIso('createdAt') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidCredit(data) {
+      return hasRequiredFields(['id', 'customerId', 'saleId', 'principal', 'totalAmount', 'paidAmount', 'status', 'dueDate', 'createdAt', 'payments']) &&
+             hasOnlyAllowedFields([
+               'id', 'customerId', 'saleId', 'principal', 'totalAmount', 'paidAmount',
+               'status', 'dueDate', 'createdAt', 'payments', 'interestRate', 'termMonths',
+               'monthlyPayment', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.customerId, 1, 100) &&
+             validStr(data.saleId, 1, 100) &&
+             isValidNumber(data.principal, 0, 100000000) &&
+             isValidNumber(data.totalAmount, 0, 100000000) &&
+             isValidNumber(data.paidAmount, 0, 100000000) &&
+             data.status in ['pending', 'paid', 'overdue', 'cancelled'] &&
+             validStr(data.dueDate, 8, 64) &&
+             isValidTimestampOrIso(data.createdAt) &&
+             data.payments is list && data.payments.size() <= 200 &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidCreditNote(data) {
+      return hasRequiredFields(['id', 'folio', 'saleId', 'originalTotal', 'remainingAmount', 'reason', 'date', 'status']) &&
+             hasOnlyAllowedFields([
+               'id', 'folio', 'saleId', 'customerId', 'originalTotal', 'remainingAmount',
+               'reason', 'date', 'status', 'refundMethod', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.folio, 1, 60) &&
+             validStr(data.saleId, 1, 100) &&
+             isValidOptionalString('customerId', 0, 100) &&
+             isValidNumber(data.originalTotal, 0, 100000000) &&
+             isValidNumber(data.remainingAmount, 0, data.originalTotal) &&
+             validStr(data.reason, 1, 500) &&
+             isValidTimestampOrIso(data.date) &&
+             data.status in ['active', 'used'] &&
+             (!('refundMethod' in data) || data.refundMethod == null || data.refundMethod in ['Efectivo', 'Tarjeta', 'Transferencia']) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidExpense(data) {
+      return hasRequiredFields(['id', 'date', 'description', 'amount', 'categoryId', 'paymentMethod', 'userId']) &&
+             hasOnlyAllowedFields([
+               'id', 'date', 'description', 'amount', 'categoryId',
+               'paymentMethod', 'userId', 'branchId', 'active', 'created_at', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.date, 8, 64) &&
+             validStr(data.description, 1, 500) &&
+             isValidNumber(data.amount, 0, 100000000) &&
+             data.categoryId in ['Alquiler', 'Servicios', 'Sueldos', 'Publicidad', 'Insumos', 'Transporte', 'Otros'] &&
+             data.paymentMethod in ['Efectivo', 'Tarjeta', 'Transferencia'] &&
+             validStr(data.userId, 1, 128) &&
+             isValidOptionalString('branchId', 0, 80) &&
+             isValidOptionalBool('active') &&
+             isValidOptionalTimestampOrIso('created_at') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidCashCut(data) {
+      return hasRequiredFields(['id', 'date', 'userId', 'branchId', 'totalSales', 'cashExpected', 'cashCounted', 'difference', 'details']) &&
+             hasOnlyAllowedFields([
+               'id', 'date', 'userId', 'branchId', 'totalSales', 'cashExpected',
+               'cashCounted', 'difference', 'details', 'openingCash', 'cardTotal',
+               'transferTotal', 'creditTotal', 'creditPayments', 'orderPayments',
+               'cashExpenses', 'cashRefunds', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 100) &&
+             isValidTimestampOrIso(data.date) &&
+             validStr(data.userId, 1, 128) &&
+             validStr(data.branchId, 1, 80) &&
+             isValidNumber(data.totalSales, 0, 1000000000) &&
+             isValidNumber(data.cashExpected, -100000000, 1000000000) &&
+             isValidNumber(data.cashCounted, 0, 1000000000) &&
+             isValidNumber(data.difference, -1000000000, 1000000000) &&
+             data.details is map &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidConsumable(data) {
+      return hasRequiredFields(['id', 'name', 'category', 'stock', 'minStock', 'cost', 'unit']) &&
+             hasOnlyAllowedFields(['id', 'name', 'category', 'stock', 'minStock', 'cost', 'unit', 'active', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.name, 1, 160) &&
+             data.category in ['Papel', 'Cintas', 'Tintas', 'Adhesivos', 'Empaques', 'Etiquetas', 'Herramientas', 'Limpieza'] &&
+             isValidNumber(data.stock, -100000, 10000000) &&
+             isValidNumber(data.minStock, 0, 1000000) &&
+             isValidNumber(data.cost, 0, 10000000) &&
+             validStr(data.unit, 1, 40) &&
+             isValidOptionalBool('active') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSupplier(data) {
+      return hasRequiredFields(['id', 'companyName', 'contactName', 'phone']) &&
+             hasOnlyAllowedFields(['id', 'companyName', 'contactName', 'email', 'phone', 'rtn', 'address', 'active', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.companyName, 1, 200) &&
+             validStr(data.contactName, 0, 160) &&
+             validStr(data.phone, 0, 40) &&
+             isValidOptionalString('email', 0, 150) &&
+             isValidOptionalString('rtn', 0, 40) &&
+             isValidOptionalString('address', 0, 400) &&
+             isValidOptionalBool('active') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidPromotion(data) {
+      return hasRequiredFields(['id', 'name', 'type', 'value', 'startDate', 'endDate', 'active']) &&
+             hasOnlyAllowedFields(['id', 'name', 'type', 'value', 'startDate', 'endDate', 'active', 'productIds', 'categoryIds', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.name, 1, 160) &&
+             data.type in ['percent', 'amount', '2x1', '3x2', 'gift', 'special_price'] &&
+             isValidNumber(data.value, 0, 10000000) &&
+             validStr(data.startDate, 8, 40) &&
+             validStr(data.endDate, 8, 40) &&
+             data.active is bool &&
+             isValidOptionalList('productIds', 500) &&
+             isValidOptionalList('categoryIds', 100) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidBranch(data) {
+      return hasRequiredFields(['id', 'name', 'active']) &&
+             hasOnlyAllowedFields(['id', 'name', 'address', 'phone', 'manager', 'active', 'updatedAt']) &&
+             validStr(data.id, 1, 80) &&
+             validStr(data.name, 1, 160) &&
+             data.active is bool &&
+             isValidOptionalString('address', 0, 400) &&
+             isValidOptionalString('phone', 0, 40) &&
+             isValidOptionalString('manager', 0, 160) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidInventoryMovement(data) {
+      return hasRequiredFields(['id', 'productId', 'date', 'type', 'quantity', 'previousStock', 'newStock', 'reason', 'userId']) &&
+             hasOnlyAllowedFields(['id', 'productId', 'date', 'type', 'quantity', 'previousStock', 'newStock', 'reason', 'userId', 'referenceId', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.productId, 1, 100) &&
+             isValidTimestampOrIso(data.date) &&
+             data.type in ['SALE', 'PURCHASE', 'ADJUSTMENT', 'RETURN', 'CANCELLATION'] &&
+             isValidNumber(data.quantity, -1000000, 1000000) &&
+             isValidNumber(data.previousStock, -1000000, 10000000) &&
+             isValidNumber(data.newStock, -1000000, 10000000) &&
+             validStr(data.reason, 0, 400) &&
+             validStr(data.userId, 1, 128) &&
+             isValidOptionalString('referenceId', 0, 100) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidPriceHistory(data) {
+      return hasRequiredFields(['id', 'productId', 'oldPrice', 'newPrice', 'oldCost', 'newCost', 'date', 'userId']) &&
+             hasOnlyAllowedFields(['id', 'productId', 'oldPrice', 'newPrice', 'oldCost', 'newCost', 'date', 'userId', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.productId, 1, 100) &&
+             isValidNumber(data.oldPrice, 0, 10000000) &&
+             isValidNumber(data.newPrice, 0, 10000000) &&
+             isValidNumber(data.oldCost, 0, 10000000) &&
+             isValidNumber(data.newCost, 0, 10000000) &&
+             isValidTimestampOrIso(data.date) &&
+             validStr(data.userId, 1, 128) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidOrderTracking(data) {
+      return hasRequiredFields(['id', 'sale_id', 'status', 'created_at']) &&
+             hasOnlyAllowedFields(['id', 'sale_id', 'status', 'user_id', 'details', 'created_at', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             validStr(data.sale_id, 1, 100) &&
+             data.status in ['pending', 'design', 'printing', 'qc', 'production', 'ready', 'shipped', 'delivered'] &&
+             isValidTimestampOrIso(data.created_at) &&
+             isValidOptionalString('user_id', 0, 128) &&
+             isValidOptionalString('details', 0, 1000) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSaleAttachmentParent(data) {
+      return hasRequiredFields(['id', 'sale_id', 'file_type', 'category', 'created_at']) &&
+             hasOnlyAllowedFields([
+               'id', 'sale_id', 'file_type', 'file_name', 'file_data', 'category',
+               'created_at', 'updatedAt', 'chunks', 'totalChunks', 'totalBytes', 'size'
+             ]) &&
+             validStr(data.id, 1, 120) &&
+             validStr(data.sale_id, 1, 100) &&
+             data.file_type in ['image', 'pdf'] &&
+             data.category in ['guide', 'production', 'general', 'design', 'reference'] &&
+             isValidTimestampOrIso(data.created_at) &&
+             (
+               ('file_data' in data && validStr(data.file_data, 1, 900000)) ||
+               ('chunks' in data && data.chunks is int && data.chunks >= 1 && data.chunks <= 50)
+             ) &&
+             isValidOptionalString('file_name', 0, 255) &&
+             isValidOptionalNumber('chunks', 1, 50) &&
+             isValidOptionalNumber('totalChunks', 1, 50) &&
+             isValidOptionalNumber('totalBytes', 0, 20000000) &&
+             isValidOptionalNumber('size', 0, 20000000) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSaleAttachmentChunk(data) {
+      return !('sale_id' in data) &&
+             hasRequiredFields(['id', 'parentId', 'chunkIndex', 'data']) &&
+             hasOnlyAllowedFields([
+               'id', 'parentId', 'chunkIndex', 'data', 'chunks',
+               'totalChunks', 'created_at', 'updatedAt'
+             ]) &&
+             validStr(data.id, 1, 140) &&
+             validStr(data.parentId, 1, 120) &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 50 &&
+             validStr(data.data, 1, 900000) &&
+             isValidOptionalNumber('chunks', 1, 50) &&
+             isValidOptionalNumber('totalChunks', 1, 50) &&
+             isValidOptionalTimestampOrIso('created_at') &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
+    function isValidSaleAttachment(data) {
+      return ('parentId' in data)
+        ? isValidSaleAttachmentChunk(data)
+        : isValidSaleAttachmentParent(data);
+    }
+
+    function isValidAuditLog(data) {
+      return hasRequiredFields(['id', 'date', 'userId', 'action', 'details', 'module', 'branchId']) &&
+             hasOnlyAllowedFields(['id', 'date', 'userId', 'action', 'details', 'module', 'branchId', 'updatedAt']) &&
+             validStr(data.id, 1, 100) &&
+             isValidTimestampOrIso(data.date) &&
+             validStr(data.userId, 1, 128) &&
+             validStr(data.action, 1, 100) &&
+             validStr(data.details, 0, 4000) &&
+             validStr(data.module, 1, 60) &&
+             validStr(data.branchId, 0, 80) &&
+             isValidOptionalTimestampOrIso('updatedAt');
+    }
+
     match /cgs_sync/app_state {
-      // Lectura permitida para sincronizar las terminales y clientes del POS
-      allow read: if true;
-      // Creación y actualización protegidas con esquema estricto (Anti-bypass)
-      allow create, update: if isValidAppState(request.resource.data);
-      // Prohibir borrado destructivo del estado
+      allow read: if isPosStaff();
+      allow create: if isAdmin() && isValidAppState(request.resource.data);
+      allow update: if isPosStaff() && isValidAppState(request.resource.data) &&
+                       (isAdmin() || !('settings' in resource.data.payload) || request.resource.data.payload.settings == resource.data.payload.settings);
       allow delete: if false;
     }
 
     match /cgs_sync/ping {
-      allow read: if true;
-      allow create, update: if isValidPing(request.resource.data);
+      allow read: if isPosStaff();
+      allow create, update: if isPosStaff() && isValidPing(request.resource.data);
       allow delete: if false;
     }
 
-    // 2. Fotos de estampados, comprobantes, vitrina pública y chunks
+    match /cgs_archive/{archiveId} {
+      allow read: if isPosStaff();
+      allow create, update: if isPosStaff() && isValidCgsArchive(request.resource.data, archiveId);
+      allow delete: if isAdmin();
+    }
+
+    match /cgs_web_orders/{orderId} {
+      allow create: if isValidWebOrderDoc(request.resource.data, orderId);
+      allow read, update, delete: if isPosStaff();
+    }
+
     match /cgs_photos/{photoId} {
-      // Clientes y terminales leen libremente las miniaturas y el catálogo público
-      allow read: if true;
-      // Escritura validada: límite estricto de tamaño contra ataques de denegación de servicio (DoS)
-      allow create, update: if photoId.size() >= 1 && photoId.size() <= 120 && isValidPhoto(request.resource.data);
-      // Prohibir borrado destructivo de diseños y fotos
-      allow delete: if false;
+      allow get: if isPosStaff() || (
+                    photoId.size() >= 1 &&
+                    photoId.size() <= 120 &&
+                    !photoId.lower().matches('^weborder_[\\s\\S]*$') &&
+                    !photoId.lower().matches('^guia-[\\s\\S]*$') &&
+                    !photoId.lower().matches('^photo_client_[\\s\\S]*$') &&
+                    (
+                      photoId == 'cat_live' ||
+                      photoId.matches('^.+__web(__c[0-9]{1,2})?$') ||
+                      photoId.matches('^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$')
+                    )
+                  );
+      allow list: if isPosStaff();
+      allow create: if (isPosStaff() && photoId.size() >= 1 && photoId.size() <= 120 && isValidPhoto(request.resource.data)) ||
+                       (
+                         isPublicWebOrderCreateId(photoId) &&
+                         isValidPhoto(request.resource.data) &&
+                         (!('data' in request.resource.data) || request.resource.data.data.size() <= 700000) &&
+                         (!('chunks' in request.resource.data) || request.resource.data.chunks <= 10)
+                       );
+      allow update: if isPosStaff() && photoId.size() >= 1 && photoId.size() <= 120 && isValidPhoto(request.resource.data);
+      allow delete: if isAdmin();
     }
 
-    // 3. Catálogo legacy (si existiese)
     match /cgs_catalog/{document} {
-      allow read: if true;
+      allow read: if isPosStaff();
       allow write: if false;
     }
 
-    // 4. Default Deny: Bloquear cualquier otra colección no autorizada
+    match /pos_users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidPosUser(request.resource.data) && request.resource.data.id == uid;
+      allow delete: if isAdmin();
+    }
+
+    match /pos_staff_directory/{uid} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidStaffDirectory(request.resource.data) && request.resource.data.id == uid;
+      allow delete: if isAdmin();
+    }
+
+    match /pos_settings/{docId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidSettings(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_settings_private/{docId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidSettingsPrivate(request.resource.data);
+    }
+
+    match /pos_counters/{counterId} {
+      allow read: if isPosStaff();
+      allow create: if isPosStaff() && isValidCounter(request.resource.data);
+      allow update: if isPosStaff() && isValidCounter(request.resource.data) &&
+                       (isAdmin() || request.resource.data.value == resource.data.value + 1);
+      allow delete: if false;
+    }
+
+    match /pos_products/{productId} {
+      allow read: if isPosStaff();
+      allow create: if isAdmin() && isValidProduct(request.resource.data);
+      allow update: if isValidProduct(request.resource.data) &&
+                       (isAdmin() || (isPosStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'updatedAt'])));
+      allow delete: if isAdmin();
+    }
+
+    match /pos_categories/{catId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidCategory(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_customers/{customerId} {
+      allow read: if isPosStaff();
+      allow create, update: if isPosStaff() && isValidCustomer(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_sales/{saleId} {
+      allow read: if isPosStaff();
+      allow create: if isPosStaff() && isValidSale(request.resource.data) &&
+                       (isAdmin() || request.resource.data.userId == request.auth.uid);
+      allow update: if isPosStaff() && isValidSale(request.resource.data) &&
+                       (isAdmin() || areImmutableFieldsUnchanged(['id', 'date', 'createdAt', 'subtotal', 'taxAmount', 'discount', 'total', 'items', 'userId', 'branchId', 'customerId'])) &&
+                       (request.resource.data.status == resource.data.status || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    match /pos_quotes/{quoteId} {
+      allow read: if isPosStaff();
+      allow create, update: if isPosStaff() && isValidQuote(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_credits/{creditId} {
+      allow read: if isPosStaff();
+      allow create: if isPosStaff() && isValidCredit(request.resource.data);
+      allow update: if isPosStaff() && isValidCredit(request.resource.data) &&
+                       (isAdmin() || areImmutableFieldsUnchanged(['id', 'customerId', 'saleId', 'principal', 'totalAmount', 'createdAt'])) &&
+                       (request.resource.data.status != 'cancelled' || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    match /pos_credit_notes/{cnId} {
+      allow read: if isPosStaff();
+      allow create: if isAdmin() && isValidCreditNote(request.resource.data);
+      allow update: if isPosStaff() && isValidCreditNote(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['id', 'folio', 'saleId', 'originalTotal', 'date']);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_expenses/{expenseId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidExpense(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_cash_cuts/{cutId} {
+      allow read: if isPosStaff();
+      allow create: if isPosStaff() && isValidCashCut(request.resource.data) &&
+                       (isAdmin() || request.resource.data.userId == request.auth.uid);
+      allow update: if isAdmin() && isValidCashCut(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_consumables/{conId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidConsumable(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_suppliers/{supId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidSupplier(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_promotions/{promoId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidPromotion(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_branches/{branchId} {
+      allow read: if isPosStaff();
+      allow create, update: if isAdmin() && isValidBranch(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_inventory_history/{moveId} {
+      allow read: if isPosStaff();
+      allow create: if isPosStaff() && isValidInventoryMovement(request.resource.data) &&
+                       (isAdmin() || request.resource.data.userId == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    match /pos_price_history/{entryId} {
+      allow read: if isPosStaff();
+      allow create: if isAdmin() && isValidPriceHistory(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /pos_order_tracking/{trackingId} {
+      allow read: if isPosStaff();
+      allow create: if isPosStaff() && isValidOrderTracking(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /pos_sale_attachments/{attId} {
+      allow read: if isPosStaff();
+      allow create, update: if isPosStaff() && isValidSaleAttachment(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /pos_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isPosStaff() && isValidAuditLog(request.resource.data) &&
+                       (isAdmin() || request.resource.data.userId == request.auth.uid);
+      allow update, delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

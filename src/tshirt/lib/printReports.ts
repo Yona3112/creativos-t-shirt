@@ -275,16 +275,10 @@ function printHtmlViaIframe(html: string): void {
   }
 }
 
+import { openHtmlInPrintModal, openAsyncHtmlInPrintModal } from '../../services/printerService';
+
 function openPrintDocument(title: string, bodyHtml: string): void {
-  const win = window.open('', '_blank');
-  if (!win) {
-    printHtmlViaIframe(buildPrintHtml(title, bodyHtml, '', false));
-    return;
-  }
-  const html = buildPrintHtml(title, bodyHtml);
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
+  openHtmlInPrintModal(buildPrintHtml(title, bodyHtml, '', false), title);
 }
 
 /**
@@ -643,17 +637,9 @@ export function printDailyOrdersReport(
   settings: Settings,
   periodLabel = 'Pedidos del Día'
 ): void {
-  const win = window.open('', '_blank');
-  if (win) {
-    // Pantalla de carga instantánea mientras se obtienen las miniaturas del diseño
-    win.document.open();
-    win.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(periodLabel)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;color:#334155;background:#f8fafc;margin:0;}.box{background:#fff;padding:24px 32px;border-radius:16px;border:1px solid #e2e8f0;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,0.06);}</style></head><body><div class="box"><div style="font-size:15px;font-weight:700;color:#0f172a;">Preparando ordenes e imágenes de diseño...</div><div style="font-size:12px;color:#64748b;margin-top:6px;">Un momento por favor</div></div></body></html>`);
-    win.document.close();
-  }
-
   const activeOrders = orders.filter((o) => !o.deleted && o.status !== 'cancelado');
 
-  void (async () => {
+  openAsyncHtmlInPrintModal(`${periodLabel} - ${settings.storeName}`, async () => {
     const photoMap = await resolveOrderPhotosMap(activeOrders);
     const catalogDesigns = getState().catalogDesigns || [];
     const lookupPhotoSrc = (opts: Parameters<typeof lookupOrderDesignThumb>[0]) =>
@@ -1139,16 +1125,8 @@ export function printDailyOrdersReport(
       ${pickingHtml}
     `;
 
-    if (win) {
-      const fullHtml = buildPrintHtml(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss);
-      win.document.open();
-      win.document.write(fullHtml);
-      win.document.close();
-    } else {
-      const fullHtml = buildPrintHtml(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss, false);
-      printHtmlViaIframe(fullHtml);
-    }
-  })();
+    return buildPrintHtml(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss, false);
+  });
 }
 
 /**

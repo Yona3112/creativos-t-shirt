@@ -268,14 +268,62 @@ export class FirebaseSyncEngine {
     await this.uploadPendingPhotos();
   }
 
+  private async autoArchiveIfApproachingLimit(state: AppState): Promise<AppState> {
+    if (!this.fs) return state;
+    const cutoff = Date.now() - 90 * 86400000;
+    const archivableOrders = state.orders.filter(
+      (o) => (o.status === 'entregado' || o.status === 'cancelado' || o.deleted) && (o.createdAt || 0) < cutoff
+    );
+    const archivableOrderIds = new Set(archivableOrders.map((o) => o.id));
+    const archivableMovements = state.movements.filter(
+      (m) => (m.orderId && archivableOrderIds.has(m.orderId)) || (!m.orderId && !m.entryId && (m.at || 0) < cutoff)
+    );
+    if (!archivableOrders.length && !archivableMovements.length) return state;
+
+    const nowDate = new Date();
+    const period = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+    const archiveId = `arch_${period.replace('-', '')}_${Date.now()}`;
+    await setDoc(doc(this.fs, 'cgs_archive', archiveId), {
+      id: archiveId,
+      period,
+      orders: JSON.parse(JSON.stringify(archivableOrders)),
+      movements: JSON.parse(JSON.stringify(archivableMovements)),
+      updatedAt: nowDate.toISOString()
+    });
+
+    const nextSnapshot: Record<string, number> = { ...(state.snapshotBalances || {}) };
+    for (const m of archivableMovements) {
+      nextSnapshot[m.key] = (nextSnapshot[m.key] || 0) + (Number(m.delta) || 0);
+    }
+    const archivedMovIds = new Set(archivableMovements.map((m) => m.id));
+    const compacted: AppState = {
+      ...state,
+      orders: state.orders.filter((o) => !archivableOrderIds.has(o.id)),
+      movements: state.movements.filter((m) => !archivedMovIds.has(m.id)),
+      snapshotBalances: nextSnapshot,
+      lastArchivedAt: Date.now()
+    };
+    this.opts.applyRemote(compacted);
+    return compacted;
+  }
+
   private async write(state: AppState) {
     if (!this.fs) return;
     const now = new Date().toISOString();
     // Asegurar que nunca viajen imágenes base64 incrustadas dentro de app_state (límite 1 MiB de Firestore)
-    const sanitized = normalize(state);
-    const rawPayload: AppState = { ...sanitized, _by: this.device, _at: Date.now() };
+    let sanitized = normalize(state);
+    let rawPayload: AppState = { ...sanitized, _by: this.device, _at: Date.now() };
     // Firestore rechaza propiedades con valor `undefined`; serializamos para limpiarlas de forma segura
-    const serialized = JSON.stringify(rawPayload);
+    let serialized = JSON.stringify(rawPayload);
+    if (serialized.length > 680000) {
+      try {
+        sanitized = normalize(await this.autoArchiveIfApproachingLimit(sanitized));
+        rawPayload = { ...sanitized, _by: this.device, _at: Date.now() };
+        serialized = JSON.stringify(rawPayload);
+      } catch (err) {
+        console.warn('[firebase-sync] auto-archive falló:', err);
+      }
+    }
     const payload: AppState = JSON.parse(serialized);
     if (serialized.length > 920000) {
       console.warn('[firebase-sync] app_state supera 920 KB; ejecuta Purgar datos basura en Ajustes');

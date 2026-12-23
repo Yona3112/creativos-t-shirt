@@ -100,6 +100,20 @@ export interface Order extends Entity {
   whatsappSentAt: number | null;
   createdAt: number;
   history: { status: OrderStatus; at: number }[];
+  /** Trazabilidad de liquidación de saldo posterior para Caja Única */
+  initialPaymentMethod?: string;
+  balancePaidAt?: number;
+  balancePaidAmount?: number;
+  balancePaymentMethod?: string;
+  /** Vínculo con Factura Fiscal SAR o Recibo sin serie fiscal (sin doble conteo) */
+  sarFolio?: string;
+  sarCai?: string;
+  sarSaleId?: string;
+  sarCustomerRtn?: string;
+  sarIssuedAt?: number;
+  ticketFolio?: string;
+  ticketSaleId?: string;
+  ticketIssuedAt?: number;
   /** Diseño del catálogo vendido (para reportes de estilos más vendidos) */
   designId?: string | null;
   designName?: string | null;
@@ -231,6 +245,10 @@ export interface AppState {
   catalogDesigns?: CatalogDesign[];
   readyMadeStock?: ReadyMadeShirt[];
   stockEntries?: StockEntry[];
+  /** Saldos acumulados de movimientos archivados en cgs_archive para no exceder 1 MiB */
+  snapshotBalances?: Record<string, number>;
+  /** Timestamp (ms) del último archivado automático en cgs_archive */
+  lastArchivedAt?: number;
   /** dispositivo que hizo la última escritura y cuándo */
   _by?: string;
   _at?: number;

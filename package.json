@@ -12,12 +12,17 @@
     "mcp": "node mcp/server.mjs"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "@supabase/supabase-js": "2.39.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "dexie": "3.2.4",
     "firebase": "^12.0.0",
+    "jsbarcode": "^3.12.3",
     "motion": "^14.12.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

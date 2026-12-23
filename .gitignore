@@ -3,5 +3,9 @@ dist
 dev-dist
 .env
 .env.local
+.env.*
 .netlify
 .firebase
+mcp/.mcp-token
+*service-account*.json
+*.log

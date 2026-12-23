@@ -16,6 +16,15 @@ export interface StockInfo {
 export function computeStock(state: AppState): StockInfo {
   const stock = new Map<string, number>();
   const everStocked = new Set<string>();
+  if (state.snapshotBalances && typeof state.snapshotBalances === 'object') {
+    for (const [key, qty] of Object.entries(state.snapshotBalances)) {
+      const n = Number(qty) || 0;
+      if (n !== 0) {
+        stock.set(key, (stock.get(key) || 0) + n);
+        if (n > 0) everStocked.add(key);
+      }
+    }
+  }
   for (const m of state.movements) {
     stock.set(m.key, (stock.get(m.key) || 0) + m.delta);
     if (m.delta > 0 && (m.reason === 'compra' || m.reason === 'ajuste')) everStocked.add(m.key);

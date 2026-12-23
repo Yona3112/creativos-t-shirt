@@ -1104,7 +1104,20 @@ export function markPaid(id: string, paymentMethod?: string): void {
     : (o.paymentMethod || '').toLowerCase().includes('pendiente')
     ? s.settings.paymentMethods.find((p) => !p.toLowerCase().includes('pendiente')) || 'Efectivo'
     : o.paymentMethod;
-  patchOrder(id, { deposit: o.total, balance: 0, paymentMethod: nextMethod });
+  const paidDelta = Math.max(0, Number(o.balance || 0));
+  patchOrder(id, {
+    deposit: o.total,
+    balance: 0,
+    paymentMethod: nextMethod,
+    ...(paidDelta > 0
+      ? {
+          initialPaymentMethod: o.initialPaymentMethod || o.paymentMethod,
+          balancePaidAt: Date.now(),
+          balancePaidAmount: paidDelta,
+          balancePaymentMethod: nextMethod
+        }
+      : {})
+  });
 }
 
 /* --------------------------- Utilidades UI --------------------------- */
