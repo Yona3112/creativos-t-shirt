@@ -461,6 +461,17 @@ export async function executeTool(name, args = {}) {
     const activeShirtOrders = (state.orders || []).filter((o) => !o.deleted && o.status !== 'cancelado');
     const activePosProducts = posProducts.filter((p) => p.active !== false);
     const posUnits = activePosProducts.reduce((a, p) => a + Math.max(0, Number(p.stock) || 0), 0);
+    const sarFromShirtsCount = posSales.filter(
+      (s) =>
+        s.status === 'active' &&
+        (String(s.originalQuoteId || '').startsWith('cgs-order:') || Boolean(s.shippingDetails?.cgsOrderId))
+    ).length;
+    const purePosSalesCount = posSales.filter(
+      (s) =>
+        s.status === 'active' &&
+        !String(s.originalQuoteId || '').startsWith('cgs-order:') &&
+        !s.shippingDetails?.cgsOrderId
+    ).length;
     return {
       projectId: PROJECT_ID,
       authMode: cachedAuth.mode,
@@ -469,6 +480,7 @@ export async function executeTool(name, args = {}) {
         colores: (state.colors || []).filter((c) => !c.deleted).length,
         unidadesEnStock: shirtUnits,
         pedidosActivos: activeShirtOrders.length,
+        facturasSarEmitidasDesdeCamisas: sarFromShirtsCount,
         diseñosCatalogo3D: (state.catalogDesigns || []).filter((d) => !d.deleted).length,
         ultimaActualizacion: syncDoc?.updated_at || null
       },
@@ -476,7 +488,8 @@ export async function executeTool(name, args = {}) {
         categorias: posCategories.length,
         productosRegistrados: activePosProducts.length,
         unidadesTotalesPOS: posUnits,
-        ventasRegistradasPOS: posSales.length
+        ventasPropiasPOS: purePosSalesCount,
+        facturasSarTotalesEnLibro: posSales.filter((s) => s.status === 'active' && s.documentType === 'FACTURA').length
       }
     };
   }

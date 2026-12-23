@@ -107,18 +107,85 @@ def main() -> None:
     open(p_pdf, "w", encoding="utf-8").write(txt_pdf)
     print("[+] Upgraded pdf-N4ZbzXB-.js")
 
-    # 5. Upgrade CashCut-DdhVovyb.js -> route Corte de Caja printing through universal PrinterService.openPrintWindow
+    # 5. Upgrade CashCut-DdhVovyb.js -> universal print window + Caja Única zero-double-count & POS vs Camisas 3D breakdown
     p_cash = os.path.join(OUT_ASSETS, "CashCut-DdhVovyb.js")
     txt_cash = open(p_cash, encoding="utf-8").read()
-    txt_cash = f'import{{PrinterService as __cgsPrinterSvc}}from"./{suite_filename}";' + txt_cash
+    txt_cash = f'import{{PrinterService as __cgsPrinterSvc,isCgsSarMirrorSale as __cgsIsSarMirror}}from"./{suite_filename}";' + txt_cash
     txt_cash = replace_once(
         txt_cash,
         'o=window.open("","_blank","width=400,height=600");',
         'o=__cgsPrinterSvc.openPrintWindow("Corte de Caja");',
         "CashCut.openPrintWindow",
     )
+    txt_cash = replace_once(
+        txt_cash,
+        'const o=d.reduce((r,n)=>{if(new Date(n.date).getTime()>s.lastCutTime&&',
+        'const o=d.filter(n=>!__cgsIsSarMirror(n)).reduce((r,n)=>{if(new Date(n.date).getTime()>s.lastCutTime&&',
+        "CashCut.dedupSarMirror",
+    )
+    txt_cash = replace_once(
+        txt_cash,
+        'p.periodOrdersCount>0&&e.jsxs("span",{className:"text-xs font-bold text-blue-900",children:["Camisas en período (",p.periodOrdersCount," pedidos): Efec. L ",p.periodCash.toFixed(2)," · Transf. L ",p.periodTransfer.toFixed(2)," · Tarj. L ",p.periodCard.toFixed(2)]})',
+        'e.jsxs("div",{className:"mt-1 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]",children:[e.jsxs("div",{className:"rounded-md bg-white/80 px-2 py-1 text-slate-700 border border-blue-100",children:[e.jsx("strong",{children:"Gift POS: "}),"Efec. L ",m.cash.toFixed(2)," · Transf. L ",m.transfer.toFixed(2)," · Tarj. L ",m.card.toFixed(2)]}),e.jsxs("div",{className:"rounded-md bg-white/80 px-2 py-1 text-blue-950 border border-blue-200",children:[e.jsxs("strong",{children:["Camisas 3D (",p.periodOrdersCount,"): "]}),"Efec. L ",p.periodCash.toFixed(2)," · Transf. L ",p.periodTransfer.toFixed(2)," · Tarj. L ",p.periodCard.toFixed(2),p.periodPendingStore>0?` · Pend. tienda: L ${p.periodPendingStore.toFixed(2)}`:""]})]})',
+        "CashCut.cajaUnicaBreakdown",
+    )
     open(p_cash, "w", encoding="utf-8").write(txt_cash)
-    print("[+] Upgraded CashCut-DdhVovyb.js")
+    print("[+] Upgraded CashCut-DdhVovyb.js (Caja Única + SAR dedup)")
+
+    # 5b. Upgrade actions-D3aA6636.js -> markOrderPaid records balancePaidAt / balancePaidAmount / balancePaymentMethod for Caja Única
+    p_act = os.path.join(OUT_ASSETS, "actions-D3aA6636.js")
+    txt_act = open(p_act, encoding="utf-8").read()
+    txt_act = replace_once(
+        txt_act,
+        'function Ee(e,d){const o=N(),t=o.orders.find(r=>r.id===e);if(!t)return;const n=d==null?void 0:d.trim(),a=n||((t.paymentMethod||"").toLowerCase().includes("pendiente")?o.settings.paymentMethods.find(r=>!r.toLowerCase().includes("pendiente"))||"Efectivo":t.paymentMethod);ae(e,{deposit:t.total,balance:0,paymentMethod:a})}',
+        'function Ee(e,d){const o=N(),t=o.orders.find(r=>r.id===e);if(!t)return;const n=d==null?void 0:d.trim(),a=n||((t.paymentMethod||"").toLowerCase().includes("pendiente")?o.settings.paymentMethods.find(r=>!r.toLowerCase().includes("pendiente"))||"Efectivo":t.paymentMethod),r=Math.max(0,Number(t.balance||0)),l=k();ae(e,{deposit:t.total,balance:0,paymentMethod:a,...r>0?{initialPaymentMethod:t.initialPaymentMethod||t.paymentMethod,balancePaidAt:l,balancePaidAmount:r,balancePaymentMethod:a}:{}})}',
+        "actions.markOrderPaid",
+    )
+    open(p_act, "w", encoding="utf-8").write(txt_act)
+    print("[+] Upgraded actions-D3aA6636.js (balancePaidAt tracking)")
+
+    # 5c. Upgrade index-EsI6wvn2.js -> Bu period metrics counts BOTH initial deposit (createdAt) and later balance collections (balancePaidAt)
+    p_idx = os.path.join(OUT_ASSETS, "index-EsI6wvn2.js")
+    txt_idx = open(p_idx, encoding="utf-8").read()
+    txt_idx = replace_once(
+        txt_idx,
+        'function Bu(t,e){const n=(e==null?void 0:e.startMs)??0,s=(e==null?void 0:e.endMs)??Number.MAX_SAFE_INTEGER,a=(e==null?void 0:e.todayIso)||Tr(Date.now()),r=Ra(t);let o=0;r.stock.forEach(N=>{N>0&&(o+=N)});const i=(t.readyMadeStock||[]).filter(N=>!N.deleted&&(N.qty||0)>0).reduce((N,k)=>N+Number(k.qty||0),0),c=(t.catalogDesigns||[]).filter(N=>!N.deleted).length;let l=0,d=0,u=0,f=0,p=0,y=0,b=0,w=0,g=0,x=0,_=0,T=0,E=0;for(const N of t.orders||[]){if(!N||N.deleted||N.status==="cancelado")continue;E+=1,N.status==="en_produccion"&&(_+=1),N.status==="borrador"&&(T+=1);const k=qt(N.total),B=dd(N),v=qt(B),O=qt(Math.max(0,Number(N.balance||0))),j=Number(N.createdAt||N.updatedAt||0);if(Tr(j)===a&&(f+=1,l=je(l+k),d=je(d+v),u=je(u+O)),j>n&&j<=s){x+=1;const z=ld(N.paymentMethod);if(z==="pendingStore"){const M=qt(N.balance===0?N.total:N.deposit||0);N.balance===0?(p=je(p+M),g=je(g+M)):w=je(w+k)}else v>0&&(z==="cash"?p=je(p+v):z==="card"?y=je(y+v):b=je(b+v),g=je(g+v))}}return{todaySold:l,todayCollected:d,todayPending:u,todayOrdersCount:f,periodCash:p,periodCard:y,periodTransfer:b,periodPendingStore:w,periodTotalCollected:g,periodOrdersCount:x,activeProductionCount:_,draftCount:T,totalOrdersCount:E,totalBlankShirtUnits:o,readyMadeUnits:i,catalogDesignsCount:c}}',
+        'function Bu(t,e){const n=(e==null?void 0:e.startMs)??0,s=(e==null?void 0:e.endMs)??Number.MAX_SAFE_INTEGER,a=(e==null?void 0:e.todayIso)||Tr(Date.now()),r=Ra(t);let o=0;r.stock.forEach(N=>{N>0&&(o+=N)});const i=(t.readyMadeStock||[]).filter(N=>!N.deleted&&(N.qty||0)>0).reduce((N,k)=>N+Number(k.qty||0),0),c=(t.catalogDesigns||[]).filter(N=>!N.deleted).length;let l=0,d=0,u=0,f=0,p=0,y=0,b=0,w=0,g=0,x=0,_=0,T=0,E=0;for(const N of t.orders||[]){if(!N||N.deleted||N.status==="cancelado")continue;E+=1,N.status==="en_produccion"&&(_+=1),N.status==="borrador"&&(T+=1);const k=qt(N.total),B=dd(N),ba=Number(N.balancePaidAt||0),bc=ba>0?Math.min(B,Math.max(0,Number(N.balancePaidAmount||0))):0,ic=Math.max(0,B-bc),v=qt(ic),bv=qt(bc),O=qt(Math.max(0,Number(N.balance||0))),j=Number(N.createdAt||N.updatedAt||0);if(Tr(j)===a&&(f+=1,l=je(l+k),d=je(d+v),u=je(u+O)),ba>0&&bv>0&&Tr(ba)===a&&(d=je(d+bv)),j>n&&j<=s){x+=1;const z=ld(N.initialPaymentMethod||N.paymentMethod);if(z==="pendingStore"){v>0&&(p=je(p+v),g=je(g+v)),O>0&&(w=je(w+O))}else v>0&&(z==="cash"?p=je(p+v):z==="card"?y=je(y+v):b=je(b+v),g=je(g+v))}if(ba>0&&bv>0&&ba>n&&ba<=s){j>n&&j<=s||(x+=1);const zb=ld(N.balancePaymentMethod||N.paymentMethod);zb==="cash"||zb==="pendingStore"?p=je(p+bv):zb==="card"?y=je(y+bv):b=je(b+bv),g=je(g+bv)}}return{todaySold:l,todayCollected:d,todayPending:u,todayOrdersCount:f,periodCash:p,periodCard:y,periodTransfer:b,periodPendingStore:w,periodTotalCollected:g,periodOrdersCount:x,activeProductionCount:_,draftCount:T,totalOrdersCount:E,totalBlankShirtUnits:o,readyMadeUnits:i,catalogDesignsCount:c}}',
+        "index.Bu.balancePaidAt",
+    )
+    open(p_idx, "w", encoding="utf-8").write(txt_idx)
+    print("[+] Upgraded index-EsI6wvn2.js (Caja Única balancePaidAt metrics)")
+
+    # 5d. Upgrade UnifiedModules-CGVNk8v_.js -> exclude Camisas 3D SAR mirror sales from POS sums in Consolidated Reports
+    p_um = os.path.join(OUT_ASSETS, "UnifiedModules-CGVNk8v_.js")
+    txt_um = open(p_um, encoding="utf-8").read()
+    txt_um = replace_once(
+        txt_um,
+        'import{r as s',
+        f'import{{isCgsSarMirrorSale as __cgsIsSarMirror}}from"./{suite_filename}";import{{r as s',
+        "UnifiedModules.import",
+    )
+    txt_um = replace_once(
+        txt_um,
+        'const d=T(n),b=(t.sales||[]).filter(c=>c.status==="active"),',
+        'const d=T(n),b=(t.sales||[]).filter(c=>c.status==="active"&&!__cgsIsSarMirror(c)),',
+        "UnifiedModules.dedupSarMirror",
+    )
+    open(p_um, "w", encoding="utf-8").write(txt_um)
+    print("[+] Upgraded UnifiedModules-CGVNk8v_.js (zero double count in Consolidated Reports)")
+
+    # 5e. Upgrade Dashboard-CSLQ1-if.js -> exclude Camisas 3D SAR mirror sales from POS KPIs & 7-day chart
+    p_dash = os.path.join(OUT_ASSETS, "Dashboard-CSLQ1-if.js")
+    txt_dash = open(p_dash, encoding="utf-8").read()
+    txt_dash = f'import{{isCgsSarMirrorSale as __cgsIsSarMirror}}from"./{suite_filename}";' + txt_dash
+    txt_dash = replace_once(
+        txt_dash,
+        'De=({products:S,sales:n,credits:C,customers:E,consumables:U,expenses:I,onNavigate:m})=>{',
+        'De=({products:S,sales:__rawPosSales,credits:C,customers:E,consumables:U,expenses:I,onNavigate:m})=>{const n=(__rawPosSales||[]).filter(s=>!__cgsIsSarMirror(s));',
+        "Dashboard.dedupSarMirror",
+    )
+    open(p_dash, "w", encoding="utf-8").write(txt_dash)
+    print("[+] Upgraded Dashboard-CSLQ1-if.js (zero double count in Dashboard KPIs)")
 
     # 6. Upgrade SalesHistory-BLRO50EY.js -> route formal Quote printing through universal PrinterService.openPrintWindow
     p_sales = os.path.join(OUT_ASSETS, "SalesHistory-BLRO50EY.js")
@@ -166,16 +233,23 @@ def main() -> None:
     open(p_set, "w", encoding="utf-8").write(txt_set)
     print("[+] Upgraded Settings-9U6ZePvg.js")
 
-    # 9. Upgrade Orders-IIV6irPM.js (T-Shirt Orders) -> batch 4x6" button + per-order 4x6" thermal label button + Boxful auto-print
+    # 9. Upgrade Orders-IIV6irPM.js (T-Shirt Orders) -> batch 4x6" button + per-order 4x6" thermal label + Factura SAR button/badge + Boxful auto-print
     p_ord_shirt = os.path.join(OUT_ASSETS, "Orders-IIV6irPM.js")
     txt_os = open(p_ord_shirt, encoding="utf-8").read()
-    txt_os = f'import{{printShirtShippingLabels as __cgsPrintShirtLabels,maybeAutoPrintBoxfulShirtLabel as __cgsAutoBoxfulLabel}}from"./{suite_filename}";' + txt_os
+    txt_os = f'import{{printShirtShippingLabels as __cgsPrintShirtLabels,maybeAutoPrintBoxfulShirtLabel as __cgsAutoBoxfulLabel,TShirtSarInvoiceTrigger as __cgsSarTrigger}}from"./{suite_filename}";' + txt_os
     anchor_os_top = 'e.jsx("button",{type:"button",className:"btn-ghost px-3 py-2 text-xs",disabled:o.length===0,onClick:()=>Ne(o,N,b===j?`Pedidos de Hoy (${b})`:`Pedidos del Día (${b})`),children:"🖨️ Imprimir Día"})'
     txt_os = replace_once(
         txt_os,
         anchor_os_top,
         anchor_os_top + ',e.jsxs("button",{type:"button",className:"btn-soft px-3 py-2 text-xs",disabled:r.length===0,onClick:()=>void __cgsPrintShirtLabels(r,N,x),title:"Imprimir guías térmicas 4x6 pulgadas para los pedidos filtrados",children:["🏷️ Guías 4×6 (",r.length,")"]})',
         "Orders-shirt.topBatchBtn",
+    )
+    anchor_os_badge = 'e.jsx("span",{className:"rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700",children:t.workType}),'
+    txt_os = replace_once(
+        txt_os,
+        anchor_os_badge,
+        anchor_os_badge + 't.sarFolio&&e.jsxs("span",{className:"inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-0.5 font-mono text-xs font-extrabold text-emerald-900 border border-emerald-200",title:`Factura SAR emitida (CAI: ${t.sarCai||"—"})`,children:["🧾 SAR ",t.sarFolio]}),',
+        "Orders-shirt.sarBadge",
     )
     anchor_os_boxful = 'x(`📦 Guía Boxful generada: ${o.trackingNumber}`);return}'
     txt_os = replace_once(
@@ -188,11 +262,11 @@ def main() -> None:
     txt_os = replace_once(
         txt_os,
         anchor_os_card,
-        'e.jsxs("div",{className:"grid grid-cols-1 gap-2 sm:grid-cols-4",children:[e.jsx("button",{type:"button",className:"btn-primary",onClick:b,children:"🧾 Orden Taller PDF"}),e.jsx("button",{type:"button",className:"btn-soft font-extrabold",onClick:()=>void __cgsPrintShirtLabels([{...t,carrier:w,trackingNumber:h.trim(),trackingUrl:g.trim()}],d,x),title:"Imprimir guía en impresora térmica 4x6 pulgadas (ZPL / TSPL / USB / Navegador)",children:"🏷️ Guía 4×6\\""}),e.jsxs("button",{className:"btn-soft",onClick:M,disabled:C,children:["📄 ",C?"Generando...":"Etiqueta PDF"]}),',
+        'e.jsxs("div",{className:"grid grid-cols-2 gap-2 sm:grid-cols-5",children:[e.jsx("button",{type:"button",className:"btn-primary",onClick:b,children:"🧾 Orden Taller PDF"}),e.jsx("button",{type:"button",className:"btn-soft font-extrabold",onClick:()=>void __cgsPrintShirtLabels([{...t,carrier:w,trackingNumber:h.trim(),trackingUrl:g.trim()}],d,x),title:"Imprimir guía en impresora térmica 4x6 pulgadas (ZPL / TSPL / USB / Navegador)",children:"🏷️ Guía 4×6\\""}),e.jsx(__cgsSarTrigger,{order:t,onUpdateOrder:H,toast:x}),e.jsxs("button",{className:"btn-soft",onClick:M,disabled:C,children:["📄 ",C?"Generando...":"Etiqueta PDF"]}),',
         "Orders-shirt.cardBtn",
     )
     open(p_ord_shirt, "w", encoding="utf-8").write(txt_os)
-    print("[+] Upgraded Orders-IIV6irPM.js")
+    print("[+] Upgraded Orders-IIV6irPM.js (Guía 4x6 + Factura SAR)")
 
     # 10. Upgrade Orders-9aeMATz6.js (Gift POS Orders) -> 1-click 4x6" thermal shipping label button in Datos de Envío
     p_ord_pos = os.path.join(OUT_ASSETS, "Orders-9aeMATz6.js")

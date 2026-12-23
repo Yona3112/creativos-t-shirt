@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { StorageService, FirebasePosService, localDb, folioLabel } from './shims/index-bridge';
 
 /* ============================================================================
  * 1. UNIVERSAL IN-APP PRINT ENGINE (Desktop, Mobile, Installed PWA, Popup-Safe)
@@ -1666,6 +1667,666 @@ export function ThermalPrinterAndMcpPanels({
           </button>
         </div>
       </section>
+    </>
+  );
+}
+
+/* ============================================================================
+ * 4. FACTURACIÓN SAR HONDURAS DESDE CAMISAS 3D + DEDUPLICACIÓN CAJA ÚNICA
+ * ========================================================================== */
+
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+/**
+ * Identifica cualquier registro en `pos_sales` emitido como Factura SAR / Ticket
+ * espejo desde un pedido de Camisas 3D (`originalQuoteId: "cgs-order:<id>"`).
+ *
+ * - SÍ se incluye en Libros Contables SAR (`SARBooks`) y en Historial de Ventas (`SalesHistory`).
+ * - NO se vuelve a sumar en Corte de Caja (`CashCut`), Dashboard ni Reportes Consolidados
+ *   para garantizar CERO doble conteo de ingresos ni efectivo.
+ */
+export function isCgsSarMirrorSale(sale: any): boolean {
+  if (!sale || typeof sale !== 'object') return false;
+  if (typeof sale.originalQuoteId === 'string' && sale.originalQuoteId.startsWith('cgs-order:')) {
+    return true;
+  }
+  if (sale.shippingDetails && typeof sale.shippingDetails === 'object' && sale.shippingDetails.cgsOrderId) {
+    return true;
+  }
+  return false;
+}
+
+function mapShirtMethodToPos(raw: string): 'Efectivo' | 'Tarjeta' | 'Transferencia' {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('tarjeta') || s.includes('card') || s.includes('pos')) return 'Tarjeta';
+  if (
+    s.includes('transfer') ||
+    s.includes('bac') ||
+    s.includes('ficohsa') ||
+    s.includes('atlantida') ||
+    s.includes('occidente') ||
+    s.includes('banpais') ||
+    s.includes('deposito')
+  ) {
+    return 'Transferencia';
+  }
+  return 'Efectivo';
+}
+
+function getActivePosStaff(): { uid: string; branchId: string; role: string } {
+  try {
+    const raw =
+      localStorage.getItem('active_user') ||
+      localStorage.getItem('creativos_gift_currentUser') ||
+      sessionStorage.getItem('active_user');
+    if (raw) {
+      const u = JSON.parse(raw);
+      return {
+        uid: String(u?.firebaseUid || u?.id || 'admin'),
+        branchId: String(u?.branchId || 'main'),
+        role: String(u?.role || 'admin')
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { uid: 'admin', branchId: 'main', role: 'admin' };
+}
+
+interface SarConfigCheck {
+  ready: boolean;
+  reason: string;
+  cai: string;
+  rangeStart: string;
+  rangeEnd: string;
+  deadline: string;
+  nextPreviewFolio: string;
+  settings: any;
+}
+
+async function inspectSarConfig(): Promise<SarConfigCheck> {
+  const settings = await StorageService.getSettings();
+  const cai = String(settings?.cai || '').trim();
+  const rangeStart = String(settings?.billingRangeStart || '').trim();
+  const rangeEnd = String(settings?.billingRangeEnd || '').trim();
+  const deadline = String(settings?.billingDeadline || '').trim();
+
+  if (!cai || cai === '000-000-000-000' || !rangeStart || !rangeEnd || !deadline) {
+    return {
+      ready: false,
+      reason:
+        'Aún no has configurado tu CAI real, Rango Autorizado y Fecha Límite en Ajustes → Negocio, Facturación SAR y Respaldo.',
+      cai,
+      rangeStart,
+      rangeEnd,
+      deadline,
+      nextPreviewFolio: '',
+      settings
+    };
+  }
+
+  const startParts = rangeStart.split('-');
+  const endParts = rangeEnd.split('-');
+  if (startParts.length < 4 || endParts.length < 4) {
+    return {
+      ready: false,
+      reason: 'El formato del Rango Autorizado SAR debe ser 000-001-01-00000001.',
+      cai,
+      rangeStart,
+      rangeEnd,
+      deadline,
+      nextPreviewFolio: '',
+      settings
+    };
+  }
+
+  const startNum = parseInt(startParts[3], 10) || 1;
+  const endNum = parseInt(endParts[3], 10) || 0;
+  const curNum = Math.max(startNum, Number(settings?.currentInvoiceNumber) || startNum);
+  if (curNum > endNum) {
+    return {
+      ready: false,
+      reason: `El rango autorizado SAR llegó a su límite (${rangeEnd}). Solicita un nuevo rango y actualízalo en Ajustes.`,
+      cai,
+      rangeStart,
+      rangeEnd,
+      deadline,
+      nextPreviewFolio: '',
+      settings
+    };
+  }
+
+  const deadlineDate = StorageService.getSystemDate(`${deadline}T23:59:59Z`);
+  if (StorageService.getSystemNow() > deadlineDate) {
+    return {
+      ready: false,
+      reason: `La fecha límite de emisión SAR (${deadline}) ya expiró. Actualiza tu nuevo CAI y fecha en Ajustes.`,
+      cai,
+      rangeStart,
+      rangeEnd,
+      deadline,
+      nextPreviewFolio: '',
+      settings
+    };
+  }
+
+  const prefix = `${startParts[0]}-${startParts[1]}-${startParts[2]}-`;
+  return {
+    ready: true,
+    reason: '',
+    cai,
+    rangeStart,
+    rangeEnd,
+    deadline,
+    nextPreviewFolio: `${prefix}${String(curNum).padStart(8, '0')}`,
+    settings
+  };
+}
+
+async function findExistingSarSaleForOrder(orderId: string): Promise<any | null> {
+  try {
+    const allSales: any[] = (await StorageService.getSales()) || [];
+    const targetTag = `cgs-order:${orderId}`;
+    return (
+      allSales.find(
+        (s) =>
+          s &&
+          s.status === 'active' &&
+          s.documentType === 'FACTURA' &&
+          (s.originalQuoteId === targetTag || s.shippingDetails?.cgsOrderId === orderId)
+      ) || null
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function printSarSaleDocument(sale: any, customerName: string, customerRtn: string): Promise<void> {
+  const html = await StorageService.generateTicketHTML(sale, {
+    name: customerName || sale.customerName || 'Consumidor Final',
+    rtn: customerRtn || sale.shippingDetails?.customerRtn || ''
+  });
+  const docTitle =
+    sale.documentType === 'FACTURA' ? `Factura SAR ${sale.folio}` : `Ticket POS ${sale.folio}`;
+  PrinterService.printHTML(html, docTitle, false);
+}
+
+export function TShirtSarInvoiceTrigger({
+  order,
+  onUpdateOrder,
+  toast
+}: {
+  order: any;
+  onUpdateOrder: (orderId: string, patch: Record<string, any>) => void;
+  toast: (msg: string, kind?: any) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [sarCheck, setSarCheck] = useState<SarConfigCheck | null>(null);
+  const [existingSale, setExistingSale] = useState<any | null>(null);
+
+  const [customerName, setCustomerName] = useState('');
+  const [customerRtn, setCustomerRtn] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'Efectivo' | 'Transferencia' | 'Tarjeta'>('Efectivo');
+
+  if (!order || order.status === 'cancelado') return null;
+
+  const totalHnl = round2(Number(order.total || 0) / 100);
+  const subtotalHnl = round2(totalHnl / 1.15);
+  const taxHnl = round2(totalHnl - subtotalHnl);
+  const hasSarFolio = Boolean(order.sarFolio);
+
+  const handleOpen = async () => {
+    setOpen(true);
+    setLoading(true);
+    setCustomerName(order.shipTo?.name || 'Consumidor Final');
+    setCustomerRtn(order.sarCustomerRtn || '');
+    setPaymentMethod(mapShirtMethodToPos(order.balancePaymentMethod || order.paymentMethod));
+    try {
+      const [found, chk] = await Promise.all([findExistingSarSaleForOrder(order.id), inspectSarConfig()]);
+      setExistingSale(found);
+      setSarCheck(chk);
+      if (found && !order.sarFolio) {
+        onUpdateOrder(order.id, {
+          sarFolio: found.folio,
+          sarCai: found.cai || chk.cai || '',
+          sarSaleId: found.id,
+          sarCustomerRtn: found.shippingDetails?.customerRtn || '',
+          sarIssuedAt: Date.now()
+        });
+      }
+    } catch (err: any) {
+      toast(err?.message || 'Error consultando configuración SAR', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleReprintExisting = async () => {
+    if (!existingSale) return;
+    setSubmitting(true);
+    try {
+      await printSarSaleDocument(
+        existingSale,
+        existingSale.customerName || customerName,
+        existingSale.shippingDetails?.customerRtn || customerRtn
+      );
+      setOpen(false);
+    } catch (err: any) {
+      toast(err?.message || 'Error al abrir la Factura SAR', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleIssueDocument = async (docType: 'FACTURA' | 'TICKET') => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      // 1. Verificar duplicidad antes de consumir correlativo SAR
+      if (docType === 'FACTURA') {
+        const dup = await findExistingSarSaleForOrder(order.id);
+        if (dup) {
+          setExistingSale(dup);
+          toast(`Este pedido ya tiene Factura SAR ${dup.folio}. Abriendo copia…`, 'info');
+          await printSarSaleDocument(dup, dup.customerName, dup.shippingDetails?.customerRtn || '');
+          setOpen(false);
+          return;
+        }
+      }
+
+      const chk = await inspectSarConfig();
+      if (docType === 'FACTURA' && !chk.ready) {
+        setSarCheck(chk);
+        toast(chk.reason, 'error');
+        return;
+      }
+
+      const settings = chk.settings || (await StorageService.getSettings());
+      const staff = getActivePosStaff();
+      const nowIso = StorageService.getLocalNowISO();
+
+      let folio = '';
+      if (docType === 'FACTURA') {
+        const startParts = chk.rangeStart.split('-');
+        const endParts = chk.rangeEnd.split('-');
+        const startNum = parseInt(startParts[3], 10) || 1;
+        const endNum = parseInt(endParts[3], 10) || 0;
+        const prefix = `${startParts[0]}-${startParts[1]}-${startParts[2]}-`;
+        const localFloor = Math.max(startNum - 1, (Number(settings.currentInvoiceNumber) || startNum) - 1);
+
+        let allocatedNum = Math.max(startNum, Number(settings.currentInvoiceNumber) || startNum);
+        try {
+          allocatedNum = await FirebasePosService.allocateCounter('sar_invoice', localFloor, prefix);
+        } catch (counterErr) {
+          console.warn('[cgs-sar] fallback to local counter:', counterErr);
+        }
+
+        if (allocatedNum > endNum) {
+          throw new Error(`Rango de facturación SAR agotado (Máximo: ${chk.rangeEnd}).`);
+        }
+
+        folio = `${prefix}${String(allocatedNum).padStart(8, '0')}`;
+        settings.currentInvoiceNumber = allocatedNum + 1;
+        try {
+          await StorageService.saveSettings(settings);
+        } catch {
+          /* En perfiles vendedor pos_settings es solo lectura en nube; el contador atómico pos_counters ya quedó actualizado */
+        }
+      } else {
+        let ticketNum = Number(settings.currentTicketNumber) || 1;
+        try {
+          ticketNum = await FirebasePosService.allocateCounter('ticket', Math.max(0, ticketNum - 1), 'T-');
+        } catch {
+          ticketNum = await StorageService.recalculateNextTicketNumber();
+        }
+        folio = `T-${String(ticketNum).padStart(6, '0')}`;
+        settings.currentTicketNumber = ticketNum + 1;
+        try {
+          await StorageService.saveSettings(settings);
+        } catch {
+          /* ignore */
+        }
+      }
+
+      // 2. Construir ítems con prefijo `manual-cgs-` para NO tocar stock de `pos_products`
+      const rawItems: any[] = Array.isArray(order.items) ? order.items : [];
+      const saleItems = rawItems.map((it: any, idx: number) => {
+        const descParts = [
+          `Camisa ${it.colorName || ''}`.trim(),
+          it.size ? `T.${it.size}` : '',
+          it.designName ? `(${it.designName})` : ''
+        ].filter(Boolean);
+        return {
+          id: `manual-cgs-${it.id || idx}`,
+          code: String(it.sku || `CAM-${idx + 1}`).slice(0, 40),
+          name: descParts.join(' ').slice(0, 120) || 'Camisa Personalizada',
+          price: round2(Number(it.unitPrice || 0) / 100),
+          cost: 0,
+          quantity: Math.max(1, Number(it.qty) || 1),
+          isTaxable: true
+        };
+      });
+
+      if (Number(order.shipping || 0) > 0) {
+        saleItems.push({
+          id: `manual-cgs-ship-${order.id}`,
+          code: 'ENVIO',
+          name: `Envío (${order.carrier || 'Domicilio'})`,
+          price: round2(Number(order.shipping) / 100),
+          cost: 0,
+          quantity: 1,
+          isTaxable: true
+        });
+      }
+
+      if (saleItems.length === 0) {
+        saleItems.push({
+          id: `manual-cgs-order-${order.id}`,
+          code: 'CAM-3D',
+          name: `Pedido Camisas 3D ${folioLabel(order.folio)}`,
+          price: totalHnl,
+          cost: 0,
+          quantity: 1,
+          isTaxable: true
+        });
+      }
+
+      const cleanName = customerName.trim() || 'Consumidor Final';
+      const cleanRtn = customerRtn.replace(/[^0-9A-Za-z-]/g, '').trim().slice(0, 30);
+
+      const saleRecord: Record<string, any> = {
+        id: `sale-cgs-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        folio,
+        date: nowIso,
+        items: saleItems,
+        subtotal: subtotalHnl,
+        taxAmount: taxHnl,
+        discount: 0,
+        total: totalHnl,
+        cost: 0,
+        paymentMethod,
+        paymentDetails:
+          paymentMethod === 'Efectivo'
+            ? { cash: totalHnl }
+            : paymentMethod === 'Tarjeta'
+            ? { card: totalHnl }
+            : { transfer: totalHnl },
+        customerName: cleanName.slice(0, 120),
+        userId: staff.uid,
+        branchId: staff.branchId,
+        status: 'active',
+        documentType: docType,
+        originalQuoteId: `cgs-order:${order.id}`,
+        fulfillmentStatus: 'delivered',
+        shippingDetails: {
+          cgsOrderId: order.id,
+          cgsFolio: folioLabel(order.folio),
+          customerRtn: cleanRtn,
+          notes: `Emitido desde Pedido Camisas 3D ${folioLabel(order.folio)} (vinculado sin duplicar Caja ni Reportes)`
+        },
+        isOrder: false,
+        deposit: totalHnl,
+        balance: 0,
+        fulfillmentHistory: [{ status: 'delivered', date: nowIso }],
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      if (docType === 'FACTURA' && chk.cai) {
+        saleRecord.cai = chk.cai;
+      }
+
+      // 3. Guardar localmente en Dexie y sincronizar con Firestore (`pos_sales`)
+      await localDb.sales.put({ ...saleRecord, _synced: false });
+      await StorageService.pushToCloud('sales', saleRecord, 'INSERT');
+
+      // 4. Vincular el folio fiscal en el pedido de Camisas 3D
+      if (docType === 'FACTURA') {
+        onUpdateOrder(order.id, {
+          sarFolio: folio,
+          sarCai: chk.cai,
+          sarSaleId: saleRecord.id,
+          sarCustomerRtn: cleanRtn,
+          sarIssuedAt: Date.now()
+        });
+        toast(`✅ Factura SAR ${folio} emitida y registrada en Libro SAR (sin duplicar caja)`, 'ok');
+      } else {
+        toast(`✅ Recibo POS ${folio} generado (no fiscal)`, 'ok');
+      }
+
+      // 5. Abrir inmediatamente en el visor universal de impresión
+      await printSarSaleDocument(saleRecord, cleanName, cleanRtn);
+      setOpen(false);
+    } catch (err: any) {
+      toast(err?.message || 'No se pudo emitir la factura SAR', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void handleOpen()}
+        className={`btn text-xs font-extrabold ${
+          hasSarFolio
+            ? 'border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+            : 'border border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+        }`}
+        title={
+          hasSarFolio
+            ? `Factura SAR emitida: ${order.sarFolio} (clic para ver o reimprimir)`
+            : 'Emitir Factura SAR oficial desde este pedido (registra en Libro SAR sin duplicar caja ni inventario)'
+        }
+      >
+        {hasSarFolio ? '🧾 Reimprimir SAR' : '🧾 Factura SAR'}
+      </button>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          onClick={() => !submitting && setOpen(false)}
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-slate-900 px-5 py-4 text-white">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                  Facturación Fiscal SAR · Sin Doble Conteo
+                </div>
+                <h3 className="text-base font-black">
+                  Pedido {folioLabel(order.folio)} · {fmtMoneyHnl(totalHnl)}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setOpen(false)}
+                className="rounded-xl bg-white/10 px-2.5 py-1 text-xs font-bold text-white hover:bg-white/20"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5 text-sm">
+              {loading ? (
+                <div className="py-8 text-center text-xs font-bold text-slate-500">
+                  Verificando CAI, rango autorizado y estado fiscal…
+                </div>
+              ) : existingSale ? (
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-950">
+                    <div className="text-xs font-extrabold uppercase text-emerald-700">
+                      ✅ Factura SAR ya emitida para este pedido
+                    </div>
+                    <div className="mt-1 font-mono text-lg font-black">{existingSale.folio}</div>
+                    {existingSale.cai && (
+                      <div className="mt-1 text-[11px] font-semibold text-emerald-800">
+                        CAI: {existingSale.cai}
+                      </div>
+                    )}
+                    <div className="mt-2 text-xs text-emerald-800">
+                      Cliente: <strong>{existingSale.customerName}</strong>
+                      {existingSale.shippingDetails?.customerRtn
+                        ? ` · RTN: ${existingSale.shippingDetails.customerRtn}`
+                        : ''}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500">
+                    Esta factura ya figura en <strong>Libros Contables SAR</strong> y está bloqueada contra
+                    duplicidad en Caja y Reportes Consolidados.
+                  </p>
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs"
+                      onClick={() => setOpen(false)}
+                    >
+                      Cerrar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      className="btn-primary text-xs"
+                      onClick={() => void handleReprintExisting()}
+                    >
+                      🖨️ Reimprimir Factura SAR
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {sarCheck && !sarCheck.ready && (
+                    <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                      <div className="font-extrabold">⚠️ Configuración SAR pendiente</div>
+                      <p className="mt-1 leading-relaxed">{sarCheck.reason}</p>
+                    </div>
+                  )}
+
+                  {sarCheck && sarCheck.ready && (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-950">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold">Próximo correlativo SAR:</span>
+                        <span className="rounded-lg bg-emerald-900 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                          {sarCheck.nextPreviewFolio}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-emerald-800">
+                        CAI: <span className="font-mono">{sarCheck.cai}</span> · Límite: {sarCheck.deadline}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-600">
+                        Nombre o Razón Social en Factura
+                      </label>
+                      <input
+                        className="input text-xs"
+                        value={customerName}
+                        onChange={(ev) => setCustomerName(ev.target.value)}
+                        placeholder="Consumidor Final / Empresa S. de R.L."
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          RTN del Cliente (Opcional)
+                        </label>
+                        <input
+                          className="input font-mono text-xs"
+                          value={customerRtn}
+                          onChange={(ev) => setCustomerRtn(ev.target.value)}
+                          placeholder="08011999123456"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Método de Pago Fiscal
+                        </label>
+                        <select
+                          className="input text-xs"
+                          value={paymentMethod}
+                          onChange={(ev) =>
+                            setPaymentMethod(ev.target.value as 'Efectivo' | 'Transferencia' | 'Tarjeta')
+                          }
+                        >
+                          <option value="Efectivo">Efectivo</option>
+                          <option value="Transferencia">Transferencia</option>
+                          <option value="Tarjeta">Tarjeta</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Subtotal Gravado (sin ISV):</span>
+                        <span className="font-bold">{fmtMoneyHnl(subtotalHnl)}</span>
+                      </div>
+                      <div className="mt-1 flex justify-between text-slate-600">
+                        <span>ISV (15% incluido):</span>
+                        <span className="font-bold">{fmtMoneyHnl(taxHnl)}</span>
+                      </div>
+                      <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-sm font-black text-slate-900">
+                        <span>TOTAL FACTURA:</span>
+                        <span>{fmtMoneyHnl(totalHnl)}</span>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-slate-500">
+                      🔒 Al emitir esta factura se registra en <strong>Libro SAR</strong> y{' '}
+                      <strong>Ventas</strong>, pero <strong>NO</strong> rebaja inventario de Regalos POS ni
+                      se duplica en tu <strong>Corte de Caja</strong> ni en{' '}
+                      <strong>Reportes Consolidados</strong>.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      className="btn-ghost text-xs"
+                      onClick={() => setOpen(false)}
+                    >
+                      Cancelar
+                    </button>
+                    {sarCheck && !sarCheck.ready && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        className="rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-200 disabled:opacity-50"
+                        onClick={() => void handleIssueDocument('TICKET')}
+                      >
+                        🧾 Emitir Recibo No Fiscal
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submitting || !sarCheck?.ready}
+                      className="btn-primary text-xs disabled:opacity-50"
+                      onClick={() => void handleIssueDocument('FACTURA')}
+                    >
+                      {submitting ? 'Emitiendo…' : '🧾 Emitir Factura SAR Oficial'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
