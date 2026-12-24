@@ -1,0 +1,15 @@
+[package]
+name = "creativos-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly (wasm32-unknown-unknown) bridge exposing creativos-core exact accounting, SAR fiscal breakdown, and ZPL/TSPL label rendering to browsers and iPhone Safari PWA."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+creativos-core = { path = "../creativos-core" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

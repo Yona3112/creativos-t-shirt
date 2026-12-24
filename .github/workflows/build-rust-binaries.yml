@@ -1,0 +1,40 @@
+name: Build Native Rust Binaries (Windows / macOS / Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'rust-v*'
+
+jobs:
+  build-server:
+    name: Build creativos-server (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: creativos-server-windows-x64
+            bin: creativos-server.exe
+          - os: macos-latest
+            artifact: creativos-server-macos-arm64
+            bin: creativos-server
+          - os: ubuntu-latest
+            artifact: creativos-server-linux-x64
+            bin: creativos-server
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+      - name: Build creativos-server release binary
+        working-directory: rust
+        run: cargo build -p creativos-server --release
+      - name: Upload native binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: rust/target/release/${{ matrix.bin }}
+          retention-days: 30

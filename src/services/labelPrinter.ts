@@ -414,7 +414,53 @@ export async function dispatchUnifiedLabels(
       return;
     }
     if (cfg.connection === 'network') {
-      const res = await fetch(cfg.networkUrl || 'http://localhost:9100', { method: 'POST', body: rawPayload });
+      const targetUrl = (cfg.networkUrl || 'http://127.0.0.1:8787/api/v1/labels/print').trim();
+      const isRustBridge = targetUrl.includes('/api/v1/labels/print') || targetUrl.includes(':8787');
+      if (isRustBridge) {
+        const endpoint = targetUrl.replace(/\/$/, '').endsWith('/api/v1/labels/print')
+          ? targetUrl
+          : `${targetUrl.replace(/\/$/, '')}/api/v1/labels/print`;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const mcpTok = (() => {
+          try {
+            return localStorage.getItem('cgs_mcp_token') || '';
+          } catch {
+            return '';
+          }
+        })();
+        if (mcpTok.trim()) headers.Authorization = `Bearer ${mcpTok.trim()}`;
+        for (const l of labels) {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              language: cfg.language,
+              paper: cfg.paperSize,
+              copies: cfg.copies,
+              target: { transport: 'tcp', host: '127.0.0.1', port: 9100 },
+              label: {
+                storeName: l.storeName,
+                storePhone: l.storePhone,
+                folioLabel: l.folioLabel,
+                dateStr: l.dateStr,
+                carrier: l.carrier,
+                trackingNumber: l.trackingNumber,
+                recipientName: l.recipientName,
+                recipientPhone: l.recipientPhone,
+                recipientAddress: l.recipientAddress,
+                totalUnits: l.totalUnits,
+                totalCents: Math.round((parseFloat(String(l.totalFormatted).replace(/[^0-9.]/g, '')) || 0) * 100),
+                balanceCents: Math.round((l.balanceAmount || 0) * 100),
+                notes: l.notes || ''
+              }
+            })
+          });
+          if (!res.ok) throw new Error(`Rust Bridge HTTP ${res.status}`);
+        }
+        toastFn?.('🦀 Guía enviada al puente térmico en Rust', 'ok');
+        return;
+      }
+      const res = await fetch(targetUrl, { method: 'POST', body: rawPayload });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       toastFn?.('🖨️ Guía enviada por red local', 'ok');
       return;

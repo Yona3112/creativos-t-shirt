@@ -893,3 +893,63 @@ test('26. Motor térmico 4x6 genera comandos ZPL II y TSPL válidos con código 
   assert.ok(tspl.includes('PRINT 2,1'));
 });
 
+test('27. WebAssembly Rust (public/creativos_core.wasm) ejecuta cálculo fiscal SAR, Recibo Sin Serie y ZPL exacto en centavos', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const wasmBytes = fs.readFileSync(path.resolve(process.cwd(), 'public', 'creativos_core.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exp = instance.exports as any;
+
+  const callWasm = (fn: string, payload: unknown) => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const input = enc.encode(JSON.stringify(payload));
+    const ptr = exp.wasm_alloc(input.length);
+    try {
+      new Uint8Array(exp.memory.buffer, ptr, input.length).set(input);
+      const rc = exp[fn](ptr, input.length);
+      assert.equal(rc, 0, `WASM ${fn} devolvió rc=${rc}`);
+      const outPtr = exp.wasm_last_ptr();
+      const outLen = exp.wasm_last_len();
+      return JSON.parse(dec.decode(new Uint8Array(exp.memory.buffer, outPtr, outLen)));
+    } finally {
+      exp.wasm_dealloc(ptr, input.length);
+    }
+  };
+
+  const sar = callWasm('wasm_compute_fiscal', {
+    documentKind: 'FACTURA_SAR',
+    lines: [{ description: 'Camisa 3D DTF', quantity: 2, unitPriceCents: 35000, isTaxable: true }]
+  });
+  assert.equal(sar.breakdown.isFiscal, true);
+  assert.equal(sar.breakdown.total, 70000);
+  assert.equal(sar.breakdown.taxableBase15 + sar.breakdown.isv15, 70000);
+  assert.equal(sar.formatted.total, 'L 700.00');
+
+  const recibo = callWasm('wasm_compute_fiscal', {
+    documentKind: 'RECIBO_SIN_SERIE',
+    lines: [{ description: 'Camisa 3D DTF', quantity: 1, unitPriceCents: 35000, isTaxable: true }]
+  });
+  assert.equal(recibo.breakdown.isFiscal, false);
+  assert.equal(recibo.breakdown.legalFooter, 'ESTE NO ES UN DOCUMENTO FISCAL');
+
+  const zplRes = callWasm('wasm_render_thermal_label', {
+    language: 'zpl',
+    paper: '4x6',
+    copies: 1,
+    label: {
+      storeName: 'Creativos Gift Shop',
+      folioLabel: 'CGS-0777',
+      dateStr: '24/12/2026',
+      carrier: 'Boxful',
+      trackingNumber: 'BXF-WASM-77',
+      recipientName: 'Sofía Hernández',
+      totalUnits: 1,
+      totalCents: 35000,
+      balanceCents: 0
+    }
+  });
+  assert.ok(zplRes.payload.startsWith('^XA') && zplRes.payload.includes('BXF-WASM-77'));
+});
+
+
