@@ -1,0 +1,20 @@
+[package]
+name = "creativos-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Enterprise Rust native server: Firebase Firestore connector, direct 4x6 thermal print bridge (TCP/USB/OS raw), REST API, and MCP 2.1 agent gateway."
+
+[dependencies]
+creativos-core = { path = "../creativos-core" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+jsonwebtoken = "9"

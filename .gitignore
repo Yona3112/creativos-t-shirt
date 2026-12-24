@@ -9,3 +9,4 @@ dev-dist
 mcp/.mcp-token
 *service-account*.json
 *.log
+rust/target
