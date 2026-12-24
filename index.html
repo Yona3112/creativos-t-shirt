@@ -33,6 +33,46 @@
 </head>
 <body>
   <div id="root"></div>
+  <script>
+    (function () {
+      function healReload() {
+        try {
+          var k = 'cgs_chunk_heal_at';
+          var prev = Number(sessionStorage.getItem(k) || '0');
+          if (Date.now() - prev < 15000) return;
+          sessionStorage.setItem(k, String(Date.now()));
+        } catch (e) {}
+        Promise.all([
+          navigator.serviceWorker
+            ? navigator.serviceWorker.getRegistrations().then(function (rs) {
+                return Promise.all(rs.map(function (r) { return r.unregister(); }));
+              })
+            : Promise.resolve(),
+          window.caches
+            ? caches.keys().then(function (ks) {
+                return Promise.all(ks.map(function (c) { return caches.delete(c); }));
+              })
+            : Promise.resolve()
+        ]).finally(function () {
+          location.replace(location.pathname + '?v=' + Date.now() + location.hash);
+        });
+      }
+      function isChunkErr(x) {
+        return /MIME type|dynamically imported module|module script|ChunkLoadError|Loading chunk/i.test(String(x || ''));
+      }
+      window.addEventListener('vite:preloadError', function (e) {
+        e.preventDefault();
+        healReload();
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e && e.reason;
+        if (isChunkErr((r && r.message) || r)) healReload();
+      });
+      window.addEventListener('error', function (e) {
+        if (isChunkErr(e && e.message)) healReload();
+      });
+    })();
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>
