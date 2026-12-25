@@ -24,6 +24,26 @@ async function healReloadWithoutWipingData(): Promise<void> {
   window.location.replace(window.location.pathname + '?v=' + Date.now() + window.location.hash);
 }
 
+function triggerSafeChunkHeal(): void {
+  try {
+    const key = 'cgs_chunk_heal_at';
+    const prev = Number(sessionStorage.getItem(key) || '0');
+    if (Date.now() - prev > 15000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      void healReloadWithoutWipingData();
+    }
+  } catch {
+    void healReloadWithoutWipingData();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    triggerSafeChunkHeal();
+  });
+}
+
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean; error: unknown }
