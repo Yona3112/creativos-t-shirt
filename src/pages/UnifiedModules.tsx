@@ -394,26 +394,56 @@ export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated',
   );
 };
 
-export const UnifiedSettingsPage: React.FC<any> = ({ initialTab = 'tshirt', onUpdate }) => {
-  const [tab, setTab] = useState<string>(initialTab === 'pos' ? 'pos' : 'tshirt');
+export const UnifiedSettingsPage: React.FC<any> = ({ initialTab = 'store', onUpdate }) => {
+  const resolveTab = (t?: string) => {
+    if (t === 'pos' || t === 'business') return 'business';
+    if (t === 'printer') return 'printer';
+    if (t === 'backup' || t === 'users') return 'backup';
+    return 'store';
+  };
+  const [tab, setTab] = useState<string>(() => resolveTab(initialTab));
   return (
-    <div className="space-y-4">
+    <div className="mx-auto max-w-5xl space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-black tracking-tight text-slate-900">Ajustes</h1>
+          <p className="text-xs text-slate-500">
+            Solo lo esencial para tu tienda, facturación, impresora y respaldo
+          </p>
+        </div>
+      </div>
+
       <TabBar
-        label="Configuración unificada"
+        label="Configuración simplificada"
         activeTab={tab}
         onChange={setTab}
         tabs={[
-          { id: 'tshirt', label: 'Camisas, Impresora 4×6", MCP y Tienda 3D', iconClass: 'fas fa-tshirt' },
-          { id: 'pos', label: 'Negocio, Facturación SAR y Respaldo', iconClass: 'fas fa-cog' }
+          { id: 'store', label: 'Tienda y Precios', iconClass: 'fas fa-tags' },
+          { id: 'business', label: 'Negocio y SAR', iconClass: 'fas fa-store' },
+          { id: 'printer', label: 'Impresora y Envíos', iconClass: 'fas fa-print' },
+          { id: 'backup', label: 'Usuarios y Respaldo', iconClass: 'fas fa-shield-alt' }
         ]}
       />
+
       <Suspense fallback={<Loader />}>
-        {tab === 'tshirt' ? (
+        {tab === 'store' && (
           <div className="tshirt-studio-scope">
-            <TShirtSettings />
+            <TShirtSettings section="store" />
           </div>
-        ) : (
-          <PosSettings onUpdate={onUpdate} />
+        )}
+        {tab === 'business' && <PosSettings section="business" onUpdate={onUpdate} />}
+        {tab === 'printer' && (
+          <div className="tshirt-studio-scope">
+            <TShirtSettings section="printer" />
+          </div>
+        )}
+        {tab === 'backup' && (
+          <div className="space-y-4">
+            <PosSettings section="users" onUpdate={onUpdate} />
+            <div className="tshirt-studio-scope">
+              <TShirtSettings section="backup" />
+            </div>
+          </div>
         )}
       </Suspense>
     </div>

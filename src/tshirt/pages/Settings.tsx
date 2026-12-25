@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ThermalAndMcpPanels } from '../../components/ThermalAndMcpPanels';
+import { McpConnectionPanel, ThermalPrinterPanel } from '../../components/ThermalAndMcpPanels';
 import type { AppState } from '../lib/types';
 import { firebaseEngine, getState, replaceState, useAppState, useStock } from '../lib/store';
 import { purgeGarbageData, updateSettings } from '../lib/actions';
@@ -26,7 +26,9 @@ function isValidBackupPayload(raw: unknown): raw is AppState {
 
 const DEFAULT_CAMPAIGNS = ['Ranchero', 'Turístico', 'Cristiana'];
 
-export default function SettingsPage() {
+export type TShirtSettingsSection = 'store' | 'printer' | 'backup' | 'all';
+
+export default function SettingsPage({ section = 'all' }: { section?: TShirtSettingsSection }) {
   const state = useAppState();
   const { stock } = useStock();
   const { settings } = state;
@@ -52,6 +54,10 @@ export default function SettingsPage() {
   const [boxfulConnected, setBoxfulConnected] = useState(Boolean(initialBoxful?.accessToken));
   const [busyBoxful, setBusyBoxful] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const showStore = section === 'all' || section === 'store';
+  const showPrinter = section === 'all' || section === 'printer';
+  const showBackup = section === 'all' || section === 'backup';
 
   const connectBoxful = async () => {
     if (!boxfulEmail.trim()) return toast('Escribe tu correo de Boxful', 'error');
@@ -79,7 +85,7 @@ export default function SettingsPage() {
       }
       setBoxfulPass('');
       setBoxfulConnected(true);
-      toast('📦 Boxful conectado en este dispositivo (sin guardar contraseña)');
+      toast('📦 Boxful conectado en este dispositivo');
     } catch (e) {
       toast((e as Error).message || 'No se pudo autenticar con Boxful', 'error');
     } finally {
@@ -98,11 +104,11 @@ export default function SettingsPage() {
     const clean = newCampaign.trim();
     if (!clean) return;
     if (campaigns.some((c) => c.toLowerCase() === clean.toLowerCase())) {
-      return toast('Esa campaña ya existe', 'error');
+      return toast('Esa colección ya existe', 'error');
     }
     updateSettings({ campaigns: [...campaigns, clean] });
     setNewCampaign('');
-    toast(`Campaña "${clean}" agregada`);
+    toast(`Colección "${clean}" agregada`);
   };
 
   const removeCampaign = (camp: string) => {
@@ -201,613 +207,606 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="space-y-4 pb-8">
-      {/* 1. Datos de la Tienda y Precios */}
-      <section className="space-y-4 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">Tienda y Precios</h2>
-            <p className="text-xs text-slate-500">
-              Información principal visible en el catálogo y recibos
-            </p>
-          </div>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-              firebaseEngine.connected
-                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                firebaseEngine.connected ? 'bg-emerald-500' : 'bg-slate-400'
-              }`}
-            />
-            {firebaseEngine.connected ? 'Nube en vivo' : 'Modo local'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Nombre de la tienda
-            </label>
-            <input
-              className="input"
-              value={settings.storeName}
-              onChange={(e) => updateSettings({ storeName: e.target.value })}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Teléfono / WhatsApp
-            </label>
-            <input
-              className="input"
-              value={settings.storePhone}
-              onChange={(e) => updateSettings({ storePhone: e.target.value })}
-              placeholder="+504 ..."
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Dirección</label>
-            <input
-              className="input"
-              value={settings.storeAddress}
-              onChange={(e) => updateSettings({ storeAddress: e.target.value })}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Ciudad / Departamento
-            </label>
-            <input
-              className="input"
-              value={settings.storeCity}
-              onChange={(e) => updateSettings({ storeCity: e.target.value })}
-            />
-          </div>
-        </div>
-
-        {/* PRECIOS DE TIENDA, OFERTA Y DESCUENTO POR VOLUMEN */}
-        <div className="space-y-4 border-t border-slate-100 pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">🏷️ Precios de Tienda, Ofertas y Mayoreo</h3>
-              <p className="text-xs text-slate-500">
-                Cualquier cambio aquí actualiza el precio que ven tus clientes en #tienda al instante
-              </p>
-            </div>
-            {(settings.priceCompareAt || 0) > (settings.priceCustom || 35000) && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1 text-xs font-extrabold text-rose-700 ring-1 ring-rose-200">
-                🔥 OFERTA ACTIVA (-
-                {Math.round(
-                  (((settings.priceCompareAt || 0) - (settings.priceCustom || 35000)) /
-                    (settings.priceCompareAt || 1)) *
-                    100
-                )}
-                %)
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Precio Normal / Antes (L)
-              </label>
-              <MoneyInput
-                value={settings.priceCompareAt || 0}
-                onChange={(c) => c !== null && updateSettings({ priceCompareAt: c })}
-              />
-              <p className="mt-1 text-[11px] text-slate-400">
-                Aparece tachado (ej. L 420). Pon 0 para quitar oferta
-              </p>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-emerald-700">
-                Precio de Oferta / Venta (L)
-              </label>
-              <MoneyInput
-                value={settings.priceCustom || 35000}
-                onChange={(c) => c !== null && updateSettings({ priceCustom: c })}
-              />
-              <p className="mt-1 text-[11px] text-slate-400">Camisa con diseño (ej. L 350.00)</p>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Camisa Lisa (L)
-              </label>
-              <MoneyInput
-                value={settings.priceNormal}
-                onChange={(c) => c !== null && updateSettings({ priceNormal: c })}
-              />
-              <p className="mt-1 text-[11px] text-slate-400">Sin estampado (ej. L 300.00)</p>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">Envío (L)</label>
-              <MoneyInput
-                value={settings.shipping}
-                onChange={(c) => c !== null && updateSettings({ shipping: c })}
-              />
-              <p className="mt-1 text-[11px] text-slate-400">Tarifa estándar</p>
-            </div>
-          </div>
-
-          {/* Descuento automático por volumen */}
-          <div className="space-y-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4">
+    <div className="space-y-4 pb-6">
+      {/* ==================== SECCIÓN 1: TIENDA Y PRECIOS ==================== */}
+      {showStore && (
+        <>
+          <section className="space-y-4 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm font-bold text-slate-900">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 rounded accent-indigo-600"
-                  checked={Boolean(settings.enableWholesale)}
-                  onChange={(e) =>
-                    updateSettings({
-                      enableWholesale: e.target.checked,
-                      wholesaleMin: Math.max(2, Number(settings.wholesaleMin) || 3),
-                      priceWholesale: settings.priceWholesale || 30000
-                    })
-                  }
-                />
-                <span>📉 Activar precio más bajo por cantidad (Mayoreo / Volumen)</span>
-              </label>
-              <span className="text-[11px] font-semibold text-indigo-700">
-                {settings.enableWholesale ? 'Activo en tienda' : 'Desactivado'}
-              </span>
+              <div>
+                <h2 className="text-base font-bold tracking-tight text-slate-900">
+                  🏷️ Precios de Tienda, Ofertas y Mayoreo
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Cualquier cambio aquí actualiza al instante lo que ven tus clientes en #tienda
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {(settings.priceCompareAt || 0) > (settings.priceCustom || 35000) && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-3 py-1 text-xs font-extrabold text-rose-700 ring-1 ring-rose-200">
+                    🔥 OFERTA -
+                    {Math.round(
+                      (((settings.priceCompareAt || 0) - (settings.priceCustom || 35000)) /
+                        (settings.priceCompareAt || 1)) *
+                        100
+                    )}
+                    %
+                  </span>
+                )}
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                    firebaseEngine.connected
+                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      firebaseEngine.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  {firebaseEngine.connected ? 'Sincronizado' : 'Local'}
+                </span>
+              </div>
             </div>
 
-            {settings.enableWholesale && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Baja el precio llevando desde (camisas)
-                  </label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={100}
-                    className="input"
-                    value={Math.max(2, Number(settings.wholesaleMin) || 3)}
-                    onChange={(e) => {
-                      const n = Math.max(2, Math.floor(Number(e.target.value) || 3));
-                      updateSettings({ wholesaleMin: n });
-                    }}
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">Ej. 3, 6 o 12 unidades</p>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Nuevo precio por camisa (L)
-                  </label>
-                  <MoneyInput
-                    value={settings.priceWholesale || 30000}
-                    onChange={(c) => c !== null && updateSettings({ priceWholesale: c })}
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">Ej. L 300.00 c/u llevando 3+</p>
-                </div>
-                <div className="flex items-center rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-700">
-                  <div>
-                    <div className="font-extrabold text-indigo-900">Vista previa del cliente:</div>
-                    <p className="mt-0.5 text-[11px]">
-                      🔥 Lleva <strong>{Math.max(2, Number(settings.wholesaleMin) || 3)}+</strong> camisas y paga solo{' '}
-                      <strong>L {((settings.priceWholesale || 30000) / 100).toFixed(2)}</strong> c/u
-                    </p>
-                  </div>
-                </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Precio Normal / Antes (L)
+                </label>
+                <MoneyInput
+                  value={settings.priceCompareAt || 0}
+                  onChange={(c) => c !== null && updateSettings({ priceCompareAt: c })}
+                />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Aparece tachado (0 = sin oferta)
+                </p>
               </div>
-            )}
-          </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-emerald-700">
+                  Precio de Oferta / Venta (L)
+                </label>
+                <MoneyInput
+                  value={settings.priceCustom || 35000}
+                  onChange={(c) => c !== null && updateSettings({ priceCustom: c })}
+                />
+                <p className="mt-1 text-[11px] text-slate-400">Camisa con diseño</p>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Camisa Lisa (L)
+                </label>
+                <MoneyInput
+                  value={settings.priceNormal}
+                  onChange={(c) => c !== null && updateSettings({ priceNormal: c })}
+                />
+                <p className="mt-1 text-[11px] text-slate-400">Sin estampado</p>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Envío base (L)
+                </label>
+                <MoneyInput
+                  value={settings.shipping}
+                  onChange={(c) => c !== null && updateSettings({ shipping: c })}
+                />
+                <p className="mt-1 text-[11px] text-slate-400">Tarifa estándar</p>
+              </div>
+            </div>
 
-          <div className="max-w-xs">
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Alerta Stock Bajo
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={100}
-              className="input"
-              value={settings.lowStock || 10}
-              onChange={(e) => {
-                const n = Math.max(1, Math.floor(Number(e.target.value) || 10));
-                updateSettings({ lowStock: n });
-              }}
-            />
-            <p className="mt-1 text-[11px] text-slate-400">
-              De 1 a {settings.lowStock || 10} uds (0 no notifica)
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. Campañas y Tallas */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">
-              Campañas del Catálogo
-            </h2>
-            <p className="text-xs text-slate-500">
-              Colecciones para clasificar diseños y compartir por WhatsApp
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {campaigns.map((camp) => (
-              <span
-                key={camp}
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-800"
-              >
-                {camp}
-                {campaigns.length > 1 && (
-                  <button
-                    type="button"
-                    className="text-slate-400 hover:text-rose-600"
-                    onClick={() => removeCampaign(camp)}
-                    aria-label={`Quitar ${camp}`}
-                  >
-                    ✕
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-          <div className="flex gap-2">
-            <input
-              className="input flex-1"
-              placeholder="Ej. Ranchero, Turístico, Cristiana..."
-              value={newCampaign}
-              onChange={(e) => setNewCampaign(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && addCampaign()}
-            />
-            <button
-              type="button"
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              onClick={addCampaign}
-            >
-              + Agregar
-            </button>
-          </div>
-        </section>
-
-        <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">Tallas Activas</h2>
-            <p className="text-xs text-slate-500">Tallas disponibles en inventario y tienda</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {settings.sizes.map((sz) => (
-              <span
-                key={sz}
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 text-xs font-bold text-slate-800"
-              >
-                {sz}
-                {settings.sizes.length > 1 && (
-                  <button
-                    type="button"
-                    className="text-slate-400 hover:text-rose-600"
-                    onClick={() => removeSize(sz)}
-                    aria-label={`Quitar ${sz}`}
-                  >
-                    ✕
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-          <div className="flex gap-2">
-            <input
-              className="input flex-1"
-              placeholder="Nueva talla (ej. 3XL, Niño M)"
-              value={newSize}
-              onChange={(e) => setNewSize(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && addSize()}
-            />
-            <button
-              type="button"
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              onClick={addSize}
-            >
-              + Agregar
-            </button>
-          </div>
-        </section>
-      </div>
-
-      {/* 3. Métodos de Pago y Transportistas */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">Métodos de Pago</h2>
-            <p className="text-xs text-slate-500">Opciones al registrar un pedido</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {settings.paymentMethods.map((m) => (
-              <span
-                key={m}
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-800"
-              >
-                {m}
-                {settings.paymentMethods.length > 1 && (
-                  <button
-                    type="button"
-                    className="text-slate-400 hover:text-rose-600"
-                    onClick={() =>
+            {/* Descuento automático por volumen */}
+            <div className="space-y-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm font-bold text-slate-900">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded accent-indigo-600"
+                    checked={Boolean(settings.enableWholesale)}
+                    onChange={(e) =>
                       updateSettings({
-                        paymentMethods: settings.paymentMethods.filter((x) => x !== m)
+                        enableWholesale: e.target.checked,
+                        wholesaleMin: Math.max(2, Number(settings.wholesaleMin) || 3),
+                        priceWholesale: settings.priceWholesale || 30000
                       })
                     }
-                  >
-                    ✕
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-          <div className="flex gap-2">
-            <input
-              className="input flex-1"
-              placeholder="Ej. Efectivo, Transferencia, BAC..."
-              value={newPaymentMethod}
-              onChange={(e) => setNewPaymentMethod(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && addPaymentMethod()}
-            />
-            <button
-              type="button"
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              onClick={addPaymentMethod}
-            >
-              + Agregar
-            </button>
-          </div>
-        </section>
+                  />
+                  <span>📉 Activar precio más bajo por cantidad (Mayoreo)</span>
+                </label>
+                <span className="text-[11px] font-semibold text-indigo-700">
+                  {settings.enableWholesale ? 'Activo en tienda' : 'Desactivado'}
+                </span>
+              </div>
 
-        <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">Transportistas</h2>
-            <p className="text-xs text-slate-500">Empresas de envío para guías</p>
+              {settings.enableWholesale && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Desde cuántas camisas
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={100}
+                      className="input"
+                      value={Math.max(2, Number(settings.wholesaleMin) || 3)}
+                      onChange={(e) => {
+                        const n = Math.max(2, Math.floor(Number(e.target.value) || 3));
+                        updateSettings({ wholesaleMin: n });
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Nuevo precio por camisa (L)
+                    </label>
+                    <MoneyInput
+                      value={settings.priceWholesale || 30000}
+                      onChange={(c) => c !== null && updateSettings({ priceWholesale: c })}
+                    />
+                  </div>
+                  <div className="flex items-center rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-700">
+                    <div>
+                      <div className="font-extrabold text-indigo-900">Así lo ve tu cliente:</div>
+                      <p className="mt-0.5 text-[11px]">
+                        🔥 Lleva <strong>{Math.max(2, Number(settings.wholesaleMin) || 3)}+</strong> y paga{' '}
+                        <strong>L {((settings.priceWholesale || 30000) / 100).toFixed(2)}</strong> c/u
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+              <div>
+                <div className="text-xs font-bold text-slate-700">Alerta de stock bajo (camisas)</div>
+                <div className="text-[11px] text-slate-400">
+                  Avisa cuando una talla tenga {settings.lowStock || 10} o menos unidades
+                </div>
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                className="input w-24 text-center font-bold"
+                value={settings.lowStock || 10}
+                onChange={(e) => {
+                  const n = Math.max(1, Math.floor(Number(e.target.value) || 10));
+                  updateSettings({ lowStock: n });
+                }}
+              />
+            </div>
+          </section>
+
+          {/* Opciones de Catálogo y Pedidos */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Colecciones del Catálogo</h2>
+                <p className="text-xs text-slate-500">Filtros que ven tus clientes en #tienda</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {campaigns.map((camp) => (
+                  <span
+                    key={camp}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
+                  >
+                    {camp}
+                    {campaigns.length > 1 && (
+                      <button
+                        type="button"
+                        className="text-slate-400 hover:text-rose-600"
+                        onClick={() => removeCampaign(camp)}
+                        aria-label={`Quitar ${camp}`}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  className="input flex-1 text-xs"
+                  placeholder="Nueva colección..."
+                  value={newCampaign}
+                  onChange={(e) => setNewCampaign(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && addCampaign()}
+                />
+                <button
+                  type="button"
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  onClick={addCampaign}
+                >
+                  + Agregar
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Tallas Activas</h2>
+                <p className="text-xs text-slate-500">Disponibles en inventario y tienda</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {settings.sizes.map((sz) => (
+                  <span
+                    key={sz}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-800"
+                  >
+                    {sz}
+                    {settings.sizes.length > 1 && (
+                      <button
+                        type="button"
+                        className="text-slate-400 hover:text-rose-600"
+                        onClick={() => removeSize(sz)}
+                        aria-label={`Quitar ${sz}`}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  className="input flex-1 text-xs"
+                  placeholder="Nueva talla (ej. 3XL)..."
+                  value={newSize}
+                  onChange={(e) => setNewSize(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && addSize()}
+                />
+                <button
+                  type="button"
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  onClick={addSize}
+                >
+                  + Agregar
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Métodos de Pago</h2>
+                <p className="text-xs text-slate-500">Opciones en tienda y pedidos</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {settings.paymentMethods.map((m) => (
+                  <span
+                    key={m}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
+                  >
+                    {m}
+                    {settings.paymentMethods.length > 1 && (
+                      <button
+                        type="button"
+                        className="text-slate-400 hover:text-rose-600"
+                        onClick={() =>
+                          updateSettings({
+                            paymentMethods: settings.paymentMethods.filter((x) => x !== m)
+                          })
+                        }
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  className="input flex-1 text-xs"
+                  placeholder="Ej. BAC, Ficohsa, Efectivo..."
+                  value={newPaymentMethod}
+                  onChange={(e) => setNewPaymentMethod(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && addPaymentMethod()}
+                />
+                <button
+                  type="button"
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  onClick={addPaymentMethod}
+                >
+                  + Agregar
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Transportistas</h2>
+                <p className="text-xs text-slate-500">Empresas de envío para guías</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {settings.carriers.map((c) => (
+                  <span
+                    key={c}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
+                  >
+                    {c}
+                    {settings.carriers.length > 1 && (
+                      <button
+                        type="button"
+                        className="text-slate-400 hover:text-rose-600"
+                        onClick={() =>
+                          updateSettings({ carriers: settings.carriers.filter((x) => x !== c) })
+                        }
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  className="input flex-1 text-xs"
+                  placeholder="Ej. Boxful, Cargo Expreso..."
+                  value={newCarrier}
+                  onChange={(e) => setNewCarrier(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && addCarrier()}
+                />
+                <button
+                  type="button"
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  onClick={addCarrier}
+                >
+                  + Agregar
+                </button>
+              </div>
+            </section>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {settings.carriers.map((c) => (
+
+          {/* Plantillas de WhatsApp (colapsable para no recargar la vista) */}
+          <details className="group rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-slate-900">
+              <span>💬 Mensajes automáticos de WhatsApp (opcional)</span>
+              <span className="text-xs font-semibold text-indigo-600 group-open:hidden">Editar ▾</span>
+              <span className="hidden text-xs font-semibold text-slate-500 group-open:inline">Ocultar ▴</span>
+            </summary>
+            <div className="mt-4 space-y-3 border-t border-slate-100 pt-3">
+              <p className="text-xs text-slate-500">
+                Variables disponibles:{' '}
+                <span className="font-mono text-[11px] text-slate-700">
+                  {'{cliente}'} {'{folio}'} {'{transportista}'} {'{guia}'} {'{rastreo}'} {'{total}'} {'{saldo}'}
+                </span>
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Pedido enviado con guía
+                  </label>
+                  <textarea
+                    className="input min-h-[88px] py-2 text-xs"
+                    value={settings.waShipped}
+                    onChange={(e) => updateSettings({ waShipped: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Pedido listo para entrega
+                  </label>
+                  <textarea
+                    className="input min-h-[88px] py-2 text-xs"
+                    value={settings.waReady}
+                    onChange={(e) => updateSettings({ waReady: e.target.value })}
+                  />
+                </div>
+              </div>
+            </div>
+          </details>
+        </>
+      )}
+
+      {/* ==================== SECCIÓN 2: IMPRESORA Y ENVÍOS ==================== */}
+      {showPrinter && (
+        <>
+          <ThermalPrinterPanel toast={toast} storeSettings={settings} />
+
+          <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold tracking-tight text-slate-900">
+                  📦 Envíos Automáticos (Boxful)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Opcional. Si no conectas tu cuenta, Pedidos usa el modo asistido 1-clic.
+                </p>
+              </div>
               <span
-                key={c}
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-800"
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                  boxfulConnected
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
               >
-                {c}
-                {settings.carriers.length > 1 && (
-                  <button
-                    type="button"
-                    className="text-slate-400 hover:text-rose-600"
-                    onClick={() =>
-                      updateSettings({ carriers: settings.carriers.filter((x) => x !== c) })
-                    }
-                  >
-                    ✕
-                  </button>
-                )}
+                <span
+                  className={`h-2 w-2 rounded-full ${boxfulConnected ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                />
+                {boxfulConnected ? 'API conectada' : 'Modo asistido'}
               </span>
-            ))}
-          </div>
-          <div className="flex gap-2">
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Ambiente</label>
+                <select
+                  className="input text-xs"
+                  value={boxfulEnv}
+                  onChange={(e) => setBoxfulEnv(e.target.value === 'dev' ? 'dev' : 'prod')}
+                >
+                  <option value="prod">Producción (HN/SV)</option>
+                  <option value="dev">Pruebas (Sandbox)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Correo Boxful</label>
+                <input
+                  type="email"
+                  className="input text-xs"
+                  placeholder="correo@negocio.com"
+                  value={boxfulEmail}
+                  onChange={(e) => setBoxfulEmail(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Courier ID (opcional)
+                </label>
+                <input
+                  className="input font-mono text-xs"
+                  placeholder="Opcional"
+                  value={boxfulCourierId}
+                  onChange={(e) => setBoxfulCourierId(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-[200px] flex-1">
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Contraseña Boxful {boxfulConnected ? '(solo para renovar)' : ''}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  className="input text-xs"
+                  placeholder={boxfulConnected ? '•••••••• (conectado)' : 'Tu contraseña de Boxful'}
+                  value={boxfulPass}
+                  onChange={(e) => setBoxfulPass(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={busyBoxful}
+                onClick={() => void connectBoxful()}
+                className="rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                {busyBoxful ? 'Conectando...' : boxfulConnected ? 'Actualizar' : 'Conectar Boxful'}
+              </button>
+              {boxfulConnected && (
+                <button
+                  type="button"
+                  onClick={disconnectBoxful}
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  Desconectar
+                </button>
+              )}
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* ==================== SECCIÓN 3: RESPALDO Y AVANZADO ==================== */}
+      {showBackup && (
+        <>
+          <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold tracking-tight text-slate-900">
+                  ☁️ Respaldo y Copia de Seguridad
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Tus datos se guardan automáticamente en Firebase. También puedes descargar una copia local.
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                  firebaseEngine.connected
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    firebaseEngine.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
+                />
+                {firebaseEngine.connected ? 'Firebase en vivo' : 'Modo local'}
+              </span>
+            </div>
+
             <input
-              className="input flex-1"
-              placeholder="Ej. Cargo Expreso, Forza, Rápido Cargo..."
-              value={newCarrier}
-              onChange={(e) => setNewCarrier(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && addCarrier()}
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => void importJson(e.target.files?.[0])}
             />
-            <button
-              type="button"
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              onClick={addCarrier}
-            >
-              + Agregar
-            </button>
-          </div>
-        </section>
-      </div>
 
-      {/* 4. Mensajes de WhatsApp */}
-      <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-        <div>
-          <h2 className="text-base font-bold tracking-tight text-slate-900">
-            Mensajes Automáticos de WhatsApp
-          </h2>
-          <p className="text-xs text-slate-500">
-            Plantillas para notificar al cliente desde Pedidos · Variables:{' '}
-            <span className="font-mono text-[11px] text-slate-700">
-              {'{cliente}'} {'{folio}'} {'{transportista}'} {'{guia}'} {'{rastreo}'} {'{total}'} {'{saldo}'} {'{unidades}'}
-            </span>
-          </p>
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Pedido enviado con guía
-            </label>
-            <textarea
-              className="input min-h-[96px] py-2 text-xs"
-              value={settings.waShipped}
-              onChange={(e) => updateSettings({ waShipped: e.target.value })}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Pedido listo para entrega
-            </label>
-            <textarea
-              className="input min-h-[96px] py-2 text-xs"
-              value={settings.waReady}
-              onChange={(e) => updateSettings({ waReady: e.target.value })}
-            />
-          </div>
-        </div>
-      </section>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                className="rounded-2xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                onClick={exportJson}
+              >
+                💾 Descargar Respaldo
+              </button>
+              <button
+                type="button"
+                className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
+                onClick={() => fileRef.current?.click()}
+              >
+                📂 Restaurar Respaldo
+              </button>
+              <button
+                type="button"
+                className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
+                onClick={exportStockCsv}
+              >
+                📊 Exportar Stock CSV
+              </button>
+            </div>
+          </section>
 
-      {/* 5. Envíos Automáticos con Boxful */}
-      <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">
-              Envíos Automáticos (Boxful)
-            </h2>
-            <p className="text-xs text-slate-500">
-              Credenciales guardadas solo en este navegador (se almacena el token temporal, no tu contraseña). Si no conectas API, Pedidos usará el modo asistido 1-clic.
-            </p>
-          </div>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-              boxfulConnected
-                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${boxfulConnected ? 'bg-emerald-500' : 'bg-slate-400'}`}
-            />
-            {boxfulConnected ? 'API conectada' : 'Modo asistido'}
-          </span>
-        </div>
+          {/* Opciones Avanzadas (colapsadas por defecto: MCP + Limpieza) */}
+          <details className="group rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-slate-700">
+              <span>🛠️ Opciones Avanzadas (Agentes IA / MCP y Optimización)</span>
+              <span className="text-xs font-semibold text-indigo-600 group-open:hidden">Mostrar ▾</span>
+              <span className="hidden text-xs font-semibold text-slate-500 group-open:inline">Ocultar ▴</span>
+            </summary>
+            <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
+              <div>
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  🤖 Conexión MCP 2.1 (Agentes IA)
+                </h3>
+                <McpConnectionPanel toast={toast} />
+              </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Ambiente</label>
-            <select
-              className="input"
-              value={boxfulEnv}
-              onChange={(e) => setBoxfulEnv(e.target.value === 'dev' ? 'dev' : 'prod')}
-            >
-              <option value="prod">Producción (HN/SV)</option>
-              <option value="dev">Pruebas (Sandbox)</option>
-            </select>
-          </div>
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Correo Boxful</label>
-            <input
-              type="email"
-              className="input"
-              placeholder="correo@negocio.com"
-              value={boxfulEmail}
-              onChange={(e) => setBoxfulEmail(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Courier ID (opc.)
-            </label>
-            <input
-              className="input font-mono"
-              placeholder="Opcional"
-              value={boxfulCourierId}
-              onChange={(e) => setBoxfulCourierId(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-[220px] flex-1">
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Contraseña Boxful {boxfulConnected ? '(solo si deseas renovar token)' : ''}
-            </label>
-            <input
-              type="password"
-              autoComplete="new-password"
-              className="input"
-              placeholder={boxfulConnected ? '•••••••• (token activo en este dispositivo)' : 'Tu contraseña de Boxful'}
-              value={boxfulPass}
-              onChange={(e) => setBoxfulPass(e.target.value)}
-            />
-          </div>
-          <button
-            type="button"
-            disabled={busyBoxful}
-            onClick={() => void connectBoxful()}
-            className="rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
-          >
-            {busyBoxful ? 'Conectando...' : boxfulConnected ? 'Actualizar conexión' : 'Conectar Boxful'}
-          </button>
-          {boxfulConnected && (
-            <button
-              type="button"
-              onClick={disconnectBoxful}
-              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-            >
-              Desconectar
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* 5b. Impresora Térmica 4x6" y Conexión MCP 2.1 */}
-      <ThermalAndMcpPanels toast={toast} storeSettings={settings} />
-
-      {/* 6. Mantenimiento y Respaldo */}
-      <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">
-              Mantenimiento y Respaldo
-            </h2>
-            <p className="text-xs text-slate-500">
-              Limpieza de registros obsoletos y copia de seguridad del sistema
-            </p>
-          </div>
-        </div>
-
-        <input
-          ref={fileRef}
-          type="file"
-          accept="application/json,.json"
-          className="hidden"
-          onChange={(e) => void importJson(e.target.files?.[0])}
-        />
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-          <button
-            type="button"
-            className="rounded-2xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
-            onClick={exportJson}
-          >
-            💾 Descargar Respaldo
-          </button>
-          <button
-            type="button"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
-            onClick={() => fileRef.current?.click()}
-          >
-            📂 Restaurar Respaldo
-          </button>
-          <button
-            type="button"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
-            onClick={exportStockCsv}
-          >
-            📊 Exportar Stock CSV
-          </button>
-          <button
-            type="button"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
-            onClick={() => {
-              const res = purgeGarbageData();
-              const totalRemoved =
-                res.removedBrands +
-                res.removedColors +
-                res.removedDesigns +
-                res.compactedMovements;
-              if (totalRemoved > 0) {
-                toast(
-                  `Optimización lista: ${totalRemoved} registros redundantes limpiados`,
-                  'ok'
-                );
-              } else {
-                toast('El sistema ya está limpio y optimizado', 'ok');
-              }
-            }}
-          >
-            🧹 Optimizar Base de Datos
-          </button>
-        </div>
-      </section>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                <div>
+                  <div className="text-xs font-bold text-slate-800">Limpiar registros duplicados</div>
+                  <div className="text-[11px] text-slate-500">
+                    Compacta movimientos antiguos sin borrar pedidos ni inventario
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  onClick={() => {
+                    const res = purgeGarbageData();
+                    const totalRemoved =
+                      res.removedBrands +
+                      res.removedColors +
+                      res.removedDesigns +
+                      res.compactedMovements;
+                    if (totalRemoved > 0) {
+                      toast(`Optimización lista: ${totalRemoved} registros limpiados`, 'ok');
+                    } else {
+                      toast('El sistema ya está limpio y optimizado', 'ok');
+                    }
+                  }}
+                >
+                  🧹 Optimizar Base de Datos
+                </button>
+              </div>
+            </div>
+          </details>
+        </>
+      )}
 
       <Confirm
         open={Boolean(pendingBackup)}
