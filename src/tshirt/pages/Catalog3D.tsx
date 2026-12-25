@@ -51,26 +51,6 @@ import {
   type SharedCatalogPayload
 } from '../lib/publicCatalog';
 
-const WIZARD_KEYS = ['studio', 'size', 'data'] as const;
-const WIZARD_STEPS = [
-  {
-    short: 'Diseño y color',
-    title: 'Elige tu diseño y color',
-    subtitle: 'Toca un diseño y prueba colores directo en el modelo'
-  },
-  {
-    short: 'Tallas',
-    title: 'Elige tallas y cantidad',
-    subtitle: 'Combina las tallas que quieras para este diseño'
-  },
-  {
-    short: 'Confirmar',
-    title: 'Revisa y envía tu pedido',
-    subtitle: 'Completa tus datos y confirma por WhatsApp'
-  }
-] as const;
-const WIZARD_LAST = WIZARD_KEYS.length - 1;
-
 function forceScrollWizardTop(anchor?: HTMLElement | null) {
   try {
     if (document.activeElement instanceof HTMLElement) {
@@ -1210,8 +1190,12 @@ export function CustomerCatalogView({
   const [deliveryError, setDeliveryError] = useState<string | null>(null);
   const deliverySectionRef = useRef<HTMLElement>(null);
   const wizardTopRef = useRef<HTMLDivElement>(null);
-  const [step, setStep] = useState(0);
-  const [maxStepReached, setMaxStepReached] = useState(0);
+  const customUploadInputRef = useRef<HTMLInputElement>(null);
+  const [storeView, setStoreView] = useState<'shop' | 'product' | 'cart'>(() =>
+    initialDesignUrl ? 'product' : 'shop'
+  );
+  const [productPreviewMode, setProductPreviewMode] = useState<'photo' | '3d'>('photo');
+  const [searchQuery, setSearchQuery] = useState('');
   const [showSizeGuide, setShowSizeGuide] = useState(false);
   const [justAddedToCart, setJustAddedToCart] = useState(false);
 
@@ -1230,20 +1214,14 @@ export function CustomerCatalogView({
   );
   const draftTotalQty = selectedSizeEntries.reduce((s, e) => s + e.qty, 0);
 
-  const goToStep = (next: number) => {
-    const clamped = Math.max(0, Math.min(WIZARD_LAST, next));
-    if (clamped === WIZARD_LAST && draftTotalQty === 0 && customerCart.length === 0) {
-      const firstAvail = payload.sizes.find((sz) => getSizeStock(selectedColor, sz) > 0) || defaultSize;
-      setSizeQtys({ [firstAvail]: 1 });
-    }
-    setStep(clamped);
-    setMaxStepReached((prev) => Math.max(prev, clamped));
+  const openStoreView = (next: 'shop' | 'product' | 'cart') => {
+    setStoreView(next);
     forceScrollWizardTop(wizardTopRef.current);
   };
 
   useEffect(() => {
     forceScrollWizardTop(wizardTopRef.current);
-  }, [step]);
+  }, [storeView]);
 
   const phoneDigitsOnly = customerPhone.replace(/\D/g, '');
   const isNameValid = customerName.trim().length >= 2;
@@ -1389,8 +1367,8 @@ export function CustomerCatalogView({
     );
   }, [state.readyMadeStock, hasDesign, selectedColor, selectedSizeEntries, selectedDesignName]);
 
-  // Precio único simplificado para el cliente en Tienda 3D (L 350.00)
-  const unitPrice = payload.priceCustom || 35000;
+  // Precio automático según tipo de prenda (Lisa vs Estampada)
+  const unitPrice = hasDesign ? (payload.priceCustom || 35000) : (payload.priceNormal || 30000);
   const total = draftTotalQty * unitPrice;
 
   const currentDraftItems: CustomerCartItem[] = useMemo(
@@ -1462,7 +1440,92 @@ export function CustomerCatalogView({
 
   const cartTotalQty = customerCart.reduce((sum, it) => sum + it.qty, 0);
 
-  const handleAddToCart = (startNextShirt = false) => {
+  const activeDesignObj = useMemo(
+    () => clientDesigns.find((d) => d.id === activeCatalogDesignId) || null,
+    [clientDesigns, activeCatalogDesignId]
+  );
+
+  const filteredShopDesigns = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return clientDesigns
+      .filter((d) => {
+        if (clientCampaign && clientCampaign !== 'all' && !campaignsMatch(d.campaign, clientCampaign)) {
+          return false;
+        }
+        if (q) {
+          const hay = `${d.name || ''} ${d.code || ''} ${d.campaign || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
+  }, [clientDesigns, clientCampaign, searchQuery]);
+
+  const handleOpenDesignProduct = (d: (typeof clientDesigns)[number]) => {
+    userTouchedDesignRef.current = true;
+    setDesignUrl(d.imageUrl || null);
+    setActiveCatalogDesignId(d.id);
+    setSelectedDesignName(d.name);
+    setSelectedDesignCode(d.code || null);
+    setSelectedDesignPhotoId(d.photoId);
+    setPlacement(d.placement || 'back');
+    setOffsetX(0);
+    setOffsetY(0);
+    setProductPreviewMode('photo');
+    setShowSizeGuide(false);
+    setJustAddedToCart(false);
+
+    if (selectedColor && !isColorCompatibleWithDesign(selectedColor, d).allowed) {
+      const compatColor = payload.colors.find((c) => isColorCompatibleWithDesign(c, d).allowed);
+      if (compatColor) setSelectedColor(compatColor);
+    }
+    const firstAvail = payload.sizes.find((sz) => getSizeStock(selectedColor, sz) > 0) || defaultSize;
+    setSizeQtys({ [firstAvail]: 1 });
+    openStoreView('product');
+  };
+
+  const handleOpenPlainShirt = () => {
+    userTouchedDesignRef.current = true;
+    setDesignUrl(null);
+    setActiveCatalogDesignId(null);
+    setSelectedDesignName(null);
+    setSelectedDesignCode(null);
+    setSelectedDesignPhotoId(null);
+    setProductPreviewMode('photo');
+    setShowSizeGuide(false);
+    setJustAddedToCart(false);
+    const firstAvail = payload.sizes.find((sz) => getSizeStock(selectedColor, sz) > 0) || defaultSize;
+    setSizeQtys({ [firstAvail]: 1 });
+    openStoreView('product');
+  };
+
+  const handleCustomFileUpload = async (file: File) => {
+    try {
+      userTouchedDesignRef.current = true;
+      const autoJpg = isJpgFile(file);
+      const raw = await compressImage(file, 2400, 0.96, false);
+      const processed = autoJpg ? await applyBackgroundRemoval(raw, true, 34) : raw;
+      const customPid = `photo_client_${uid()}`;
+      const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]+/g, ' ').trim();
+      setDesignUrl(processed);
+      setActiveCatalogDesignId(null);
+      setSelectedDesignName(cleanName ? `Tu diseño: ${cleanName.slice(0, 24)}` : 'Tu diseño personalizado');
+      setSelectedDesignCode('CLIENTE');
+      setSelectedDesignPhotoId(customPid);
+      setOffsetX(0);
+      setOffsetY(0);
+      setProductPreviewMode('photo');
+      setJustAddedToCart(false);
+      const firstAvail = payload.sizes.find((sz) => getSizeStock(selectedColor, sz) > 0) || defaultSize;
+      setSizeQtys({ [firstAvail]: 1 });
+      openStoreView('product');
+      toast('✨ ¡Imagen lista! Elige color y talla', 'ok');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+
+  const handleAddToCart = (goToCartAfter = true) => {
     if (currentDraftItems.length === 0) {
       toast('Elige al menos una talla primero', 'error');
       return;
@@ -1480,17 +1543,12 @@ export function CustomerCatalogView({
     setJustAddedToCart(true);
 
     const summarySizes = selectedSizeEntries.map((e) => `${e.qty}×${e.size}`).join(', ');
-    toast(`Agregado: ${summarySizes} (${selectedColor?.name})`, 'ok');
+    toast(`🛒 Agregado al carrito: ${summarySizes} (${selectedColor?.name})`, 'ok');
 
-    if (startNextShirt) {
-      userTouchedDesignRef.current = true;
-      setDesignUrl(null);
-      setActiveCatalogDesignId(null);
-      setSelectedDesignName(null);
-      setSelectedDesignCode(null);
-      setSelectedDesignPhotoId(null);
-      setSizeQtys({ [defaultSize]: 1 });
-      goToStep(0);
+    if (goToCartAfter) {
+      openStoreView('cart');
+    } else {
+      openStoreView('shop');
     }
   };
 
@@ -1537,7 +1595,6 @@ export function CustomerCatalogView({
   };
 
   const handleRemoveOrderItem = (id: string) => {
-    if (effectiveOrderItems.length <= 1) return;
     if (id.startsWith('__draft__')) {
       const sz = id.slice('__draft__'.length);
       setSizeQty(sz, 0);
@@ -1563,7 +1620,7 @@ export function CustomerCatalogView({
           : cleanName.length < 2
           ? 'Ingresa tu nombre completo para confirmar el pedido'
           : 'Ingresa tu número de teléfono / WhatsApp válido (mín. 8 dígitos)';
-      goToStep(WIZARD_LAST);
+      openStoreView('cart');
       setDeliveryError(msg);
       setTimeout(() => {
         deliverySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1791,675 +1848,865 @@ export function CustomerCatalogView({
         </div>
       )}
 
-      {/* CABECERA MINIMALISTA ESTILO APPLE */}
-      <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-white/85 px-4 py-3 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="truncate text-lg font-bold tracking-tight text-slate-900">
+      {/* INPUT OCULTO PARA SUBIR DISEÑO PROPIO DESDE CUALQUIER VISTA */}
+      <input
+        ref={customUploadInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleCustomFileUpload(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* CABECERA ESTILO SHOPIFY (SIEMPRE SIMPLE Y CLARA) */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => openStoreView('shop')}
+            className="min-w-0 text-left"
+          >
+            <h1 className="truncate text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
               {payload.storeName}
             </h1>
-            {clientCampaign && clientCampaign !== 'all' && (
-              <p className="truncate text-[11px] font-medium text-slate-500">
-                Colección {clientCampaign}
-              </p>
-            )}
-          </div>
+            <p className="truncate text-[11px] font-medium text-slate-500">
+              {clientCampaign && clientCampaign !== 'all'
+                ? `Colección ${clientCampaign} · Envíos a toda Honduras`
+                : 'Tienda Oficial · Envíos a toda Honduras'}
+            </p>
+          </button>
 
-          {/* Precio único minimalista estilo Apple (L 350.00) + Botón Carrito */}
-          <div className="flex items-center gap-2">
-            {customerCart.length > 0 && step < WIZARD_LAST && (
-              <button
-                type="button"
-                onClick={() => goToStep(WIZARD_LAST)}
-                className="flex items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 active:scale-95"
-                title="Ir a mi pedido y confirmar"
-              >
-                <span>🛒</span>
-                <span>{cartTotalQty}</span>
-              </button>
-            )}
-
-            <div className="inline-flex shrink-0 items-center rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm">
-              {money(unitPrice)} c/u
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => openStoreView('cart')}
+            className="relative inline-flex shrink-0 items-center gap-2 rounded-full bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 active:scale-95"
+            title="Ver mi carrito"
+          >
+            <span>🛒</span>
+            <span>Carrito</span>
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-emerald-400 px-1.5 text-[11px] font-black text-slate-950">
+              {cartTotalQty}
+            </span>
+          </button>
         </div>
       </header>
 
-      <div ref={wizardTopRef} className="mx-auto max-w-2xl space-y-3 px-3 pt-3">
-        {/* PROGRESO COMPACTO DEL ASISTENTE EN 3 PASOS */}
-        <div className="rounded-[18px] border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-sm">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <h2 className="truncate text-sm font-extrabold tracking-tight text-slate-900">
-              {WIZARD_STEPS[step].title}
-            </h2>
-            <span className="shrink-0 text-[11px] font-bold text-slate-500 tabular-nums">
-              Paso {step + 1} de {WIZARD_LAST + 1}
-            </span>
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {WIZARD_STEPS.map((stInfo, i) => {
-              const unlocked = i <= maxStepReached || (i === WIZARD_LAST && customerCart.length > 0);
-              const active = i === step;
-              return (
-                <button
-                  key={stInfo.short}
-                  type="button"
-                  disabled={!unlocked}
-                  aria-label={`Paso ${i + 1}: ${stInfo.title}`}
-                  aria-current={active ? 'step' : undefined}
-                  onClick={() => unlocked && goToStep(i)}
-                  className="group flex flex-col items-start gap-1 text-left disabled:cursor-default"
-                >
-                  <span
-                    className={`h-1.5 w-full rounded-full transition-colors ${
-                      i <= step ? 'bg-slate-900' : unlocked ? 'bg-slate-400' : 'bg-slate-200'
-                    }`}
-                  />
-                  <span
-                    className={`truncate text-[10px] font-semibold ${
-                      active
-                        ? 'text-slate-900'
-                        : unlocked
-                        ? 'text-slate-500 group-hover:text-slate-800'
-                        : 'text-slate-300'
+      <div ref={wizardTopRef} className="mx-auto max-w-4xl space-y-4 px-3 pt-4 sm:px-4">
+        {/* ================= VISTA 1: CATÁLOGO ESTILO SHOPIFY ================= */}
+        {storeView === 'shop' && (
+          <div className="space-y-4">
+            {/* Buscador + Colecciones */}
+            <div className="space-y-2.5 rounded-3xl border border-slate-200/80 bg-white p-3.5 shadow-sm">
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-slate-400">
+                  🔍
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar diseño (ej. Ranchero, Honduras, Caballo...)"
+                  className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm font-medium text-slate-900 placeholder-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {!isCampaignLocked && availableCampaigns.length > 0 && (
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setClientCampaign('all')}
+                    className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                      clientCampaign === 'all'
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    {i + 1}. {stInfo.short}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {step === 0 ? (
-          <InteractiveShirt3D
-            hex={selectedColor?.hex || '#111827'}
-            colorName={selectedColor?.name || ''}
-            brandName={payload.brandName}
-            designUrl={designUrl}
-            placement={placement}
-            designScale={scale}
-            designOffsetX={offsetX}
-            designOffsetY={offsetY}
-            onDesignChange={(patch) => {
-              userTouchedDesignRef.current = true;
-              if (patch.placement !== undefined) {
-                setPlacement(patch.placement);
-                setJustAddedToCart(false);
-              }
-              if (patch.offsetX !== undefined) setOffsetX(patch.offsetX);
-              if (patch.offsetY !== undefined) setOffsetY(patch.offsetY);
-              if (patch.designUrl !== undefined) {
-                setDesignUrl(patch.designUrl);
-                setJustAddedToCart(false);
-              }
-              if (patch.designName !== undefined) setSelectedDesignName(patch.designName);
-              if (patch.photoId !== undefined) setSelectedDesignPhotoId(patch.photoId);
-            }}
-            onClearDesign={() => {
-              userTouchedDesignRef.current = true;
-              setDesignUrl(null);
-              setActiveCatalogDesignId(null);
-              setSelectedDesignName(null);
-              setSelectedDesignCode(null);
-              setSelectedDesignPhotoId(null);
-              setJustAddedToCart(false);
-            }}
-            onUploadFile={async (file) => {
-              try {
-                userTouchedDesignRef.current = true;
-                const autoJpg = isJpgFile(file);
-                const raw = await compressImage(file, 2400, 0.96, false);
-                const processed = autoJpg ? await applyBackgroundRemoval(raw, true, 34) : raw;
-                const customPid = `photo_client_${uid()}`;
-                const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]+/g, ' ').trim();
-                setDesignUrl(processed);
-                setActiveCatalogDesignId(null);
-                setSelectedDesignName(cleanName ? `Personalizado: ${cleanName.slice(0, 24)}` : 'Imagen personalizada');
-                setSelectedDesignCode('CLIENTE');
-                setSelectedDesignPhotoId(customPid);
-                setJustAddedToCart(false);
-
-                setOffsetX(0);
-                setOffsetY(0);
-              } catch (e) {
-                toast((e as Error).message, 'error');
-              }
-            }}
-            boutiqueTheme={boutiqueTheme}
-            colorOptions={payload.colors.map((c) => {
-              const totalC = getColorTotalStock(c);
-              return {
-                id: resolveColorId(c) || c.id || c.name,
-                name: c.name,
-                hex: c.hex,
-                available: totalC > 0
-              };
-            })}
-            activeColorId={resolveColorId(selectedColor) || selectedColor?.id || selectedColor?.name}
-            onSelectColor={(cid) => {
-              const found = payload.colors.find(
-                (x) => (resolveColorId(x) || x.id || x.name) === cid || x.name === cid
-              );
-              if (found) handleSelectColor(found);
-            }}
-            catalogDesigns={clientDesigns}
-            activeCatalogDesignId={activeCatalogDesignId}
-            campaigns={availableCampaigns}
-            activeCampaign={clientCampaign}
-            onChangeActiveCampaign={isCampaignLocked ? undefined : setClientCampaign}
-            lockedCampaign={isCampaignLocked}
-            defaultViewMode="model"
-            isLoadingDesigns={isLoadingDesigns}
-            onSelectCatalogDesign={(d) => {
-              if (!d.imageUrl) return;
-              userTouchedDesignRef.current = true;
-              setDesignUrl(d.imageUrl);
-              setActiveCatalogDesignId(d.id);
-              setSelectedDesignName(d.name);
-              setSelectedDesignCode(d.code || null);
-              setSelectedDesignPhotoId(d.photoId);
-              setPlacement(d.placement || 'back');
-              setJustAddedToCart(false);
-
-              setOffsetX(0);
-              setOffsetY(0);
-            }}
-            autoMotion
-            wizardStep="studio"
-          />
-        ) : step === 1 ? (
-          <div className="flex items-center gap-3 rounded-[22px] border border-slate-200/80 bg-white p-3 shadow-sm">
-            <div
-              className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-black/10 p-1.5 shadow-inner"
-              style={{ backgroundColor: selectedColor?.hex || '#111827' }}
-            >
-              {designUrl ? (
-                <img
-                  src={designUrl}
-                  alt={selectedDesignName || 'Diseño'}
-                  className="h-full w-full object-contain"
-                />
-              ) : (
-                <span className="text-2xl">👕</span>
-              )}
-              <span className="absolute inset-x-0 bottom-0 bg-black/65 py-0.5 text-center text-[9px] font-bold text-white">
-                {placement === 'back' ? 'Espalda' : 'Frente'}
-              </span>
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                Tu camisa actual
-              </div>
-              <div className="truncate text-sm font-bold text-slate-900">
-                {selectedColor?.name || 'Color'} · {placement === 'back' ? 'Espalda' : 'Frente'}
-              </div>
-              <div className="truncate text-xs text-slate-500">
-                {designUrl
-                  ? selectedDesignName || 'Diseño seleccionado'
-                  : 'Camisa lisa (sin diseño)'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => goToStep(0)}
-              className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 active:scale-95"
-            >
-              Cambiar
-            </button>
-          </div>
-        ) : null}
-
-        {/* PASO 2: SELECCIÓN MULTI-TALLA, CANTIDAD Y GUÍA DE MEDIDAS */}
-        {step === 1 && (
-          <div className="space-y-3">
-            <section className="space-y-4 rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold tracking-tight text-slate-900">
-                    Cantidad por talla
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Toca <strong className="text-slate-700">+</strong> en la misma talla o en varias tallas para este mismo diseño
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowSizeGuide((v) => !v)}
-                  className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
-                >
-                  {showSizeGuide ? 'Ocultar medidas' : '📏 Guía de tallas'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {payload.sizes.map((sz) => {
-                  const st = getSizeStock(selectedColor, sz);
-                  const q = sizeQtys[sz] || 0;
-                  const active = q > 0;
-                  return (
-                    <div
-                      key={sz}
-                      onClick={() => {
-                        if (q === 0) setSizeQty(sz, 1);
-                      }}
-                      className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 transition ${
-                        active
-                          ? 'border-slate-900 bg-slate-900/[0.03] ring-1 ring-slate-900/10'
-                          : 'cursor-pointer border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                    Todos ({clientDesigns.length})
+                  </button>
+                  {availableCampaigns.map((camp) => (
+                    <button
+                      key={camp}
+                      type="button"
+                      onClick={() => setClientCampaign(camp)}
+                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                        campaignsMatch(clientCampaign, camp)
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-sm font-extrabold text-slate-900">{sz}</div>
-                        <div
-                          className={`text-[10px] font-semibold ${
-                            st > 0 ? 'text-emerald-600' : 'text-amber-600'
-                          }`}
-                        >
-                          {st > 0 ? 'En stock' : 'Encargo'}
-                        </div>
-                      </div>
+                      {camp}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Banner 1-clic para subir diseño propio */}
+            <button
+              type="button"
+              onClick={() => customUploadInputRef.current?.click()}
+              className="flex w-full items-center justify-between gap-3 rounded-3xl border border-indigo-200 bg-gradient-to-r from-indigo-600 to-slate-900 p-4 text-left text-white shadow-md transition hover:opacity-95 active:scale-[0.99]"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold uppercase tracking-wider text-indigo-200">
+                  Personalizada a tu gusto
+                </div>
+                <div className="text-sm font-extrabold sm:text-base">
+                  ✨ ¿Tienes tu propia imagen, foto o logo?
+                </div>
+                <div className="text-xs text-white/80">
+                  Toca aquí para subir tu imagen y verla en tu camisa — {money(payload.priceCustom || 35000)}
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full bg-white px-3.5 py-2 text-xs font-extrabold text-slate-900 shadow">
+                📤 Subir
+              </span>
+            </button>
+
+            {/* Encabezado de resultados */}
+            <div className="flex items-center justify-between px-1">
+              <h2 className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
+                Elige tu camisa favorita
+              </h2>
+              <span className="text-xs font-semibold text-slate-500">
+                {filteredShopDesigns.length} {filteredShopDesigns.length === 1 ? 'diseño' : 'diseños'}
+              </span>
+            </div>
+
+            {/* Grid de productos 2 columnas en celular / 3 en escritorio (estilo Shopify) */}
+            {isLoadingDesigns && filteredShopDesigns.length === 0 ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div
+                    key={idx}
+                    className="animate-pulse overflow-hidden rounded-3xl border border-slate-200 bg-white p-3"
+                  >
+                    <div className="aspect-square rounded-2xl bg-slate-200" />
+                    <div className="mt-3 h-3.5 w-3/4 rounded bg-slate-200" />
+                    <div className="mt-2 h-4 w-1/2 rounded bg-slate-200" />
+                    <div className="mt-3 h-9 w-full rounded-full bg-slate-200" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {filteredShopDesigns.map((d) => {
+                  const compatColors = payload.colors.filter((c) => isColorCompatibleWithDesign(c, d).allowed);
+                  const previewColor =
+                    (selectedColor && isColorCompatibleWithDesign(selectedColor, d).allowed
+                      ? selectedColor
+                      : compatColors[0]) || payload.colors[0];
+                  return (
+                    <div
+                      key={d.id}
+                      onClick={() => handleOpenDesignProduct(d)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') handleOpenDesignProduct(d);
+                      }}
+                      className="group flex cursor-pointer flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md active:scale-[0.99]"
+                    >
                       <div
-                        className="flex items-center gap-1"
-                        onClick={(e) => e.stopPropagation()}
+                        className="relative flex aspect-square w-full items-center justify-center overflow-hidden p-4"
+                        style={{ backgroundColor: previewColor?.hex || '#111827' }}
                       >
-                        <button
-                          type="button"
-                          disabled={q <= 0}
-                          onClick={() => setSizeQty(sz, q - 1)}
-                          aria-label={`Restar talla ${sz}`}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 transition hover:bg-slate-100 active:scale-95 disabled:opacity-30"
-                        >
-                          −
-                        </button>
-                        <span
-                          className={`min-w-[20px] text-center text-xs font-extrabold tabular-nums ${
-                            active ? 'text-slate-900' : 'text-slate-400'
-                          }`}
-                        >
-                          {q}
+                        {d.imageUrl ? (
+                          <img
+                            src={d.imageUrl}
+                            alt={d.name}
+                            loading="lazy"
+                            className="h-full w-full object-contain drop-shadow-md transition duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <span className="text-4xl opacity-60">👕</span>
+                        )}
+                        {d.featured && (
+                          <span className="absolute left-2.5 top-2.5 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
+                            🔥 Top
+                          </span>
+                        )}
+                        <span className="absolute bottom-2 right-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+                          {d.placement === 'back' ? 'Espalda' : 'Frente'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => setSizeQty(sz, q + 1)}
-                          aria-label={`Sumar talla ${sz}`}
-                          className={`flex h-7 w-7 items-center justify-center rounded-lg text-sm font-bold transition active:scale-95 ${
-                            active
-                              ? 'bg-slate-900 text-white hover:bg-slate-800'
-                              : 'border border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
-                          }`}
-                        >
-                          +
-                        </button>
+                      </div>
+
+                      <div className="flex flex-1 flex-col justify-between p-3">
+                        <div>
+                          {/* Puntos de colores disponibles */}
+                          <div className="mb-1.5 flex items-center gap-1">
+                            {(compatColors.length > 0 ? compatColors : payload.colors).slice(0, 5).map((c) => (
+                              <span
+                                key={c.name}
+                                className="h-3 w-3 rounded-full border border-black/15"
+                                style={{ backgroundColor: c.hex }}
+                                title={c.name}
+                              />
+                            ))}
+                            {(compatColors.length || payload.colors.length) > 5 && (
+                              <span className="text-[10px] font-bold text-slate-400">
+                                +{(compatColors.length || payload.colors.length) - 5}
+                              </span>
+                            )}
+                          </div>
+
+                          <h3 className="line-clamp-2 text-xs font-extrabold leading-snug text-slate-900 sm:text-sm">
+                            {d.name}
+                          </h3>
+                          <p className="mt-1 text-sm font-black text-slate-900 sm:text-base">
+                            {money(payload.priceCustom || 35000)}
+                          </p>
+                        </div>
+
+                        <div className="mt-2.5">
+                          <span className="inline-flex w-full items-center justify-center rounded-full bg-slate-900 px-3 py-2 text-xs font-bold text-white transition group-hover:bg-slate-800">
+                            Elegir talla
+                          </span>
+                        </div>
                       </div>
                     </div>
                   );
                 })}
-              </div>
 
-              {showSizeGuide && (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3">
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">Guía de medidas (Corte Unisex)</span>
-                    <span className="text-[11px] text-slate-500">Aprox. ±1.5 cm</span>
+                {/* Tarjeta Camisa Lisa (Sin Diseño) */}
+                <div
+                  onClick={handleOpenPlainShirt}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') handleOpenPlainShirt();
+                  }}
+                  className="group flex cursor-pointer flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md active:scale-[0.99]"
+                >
+                  <div
+                    className="relative flex aspect-square w-full flex-col items-center justify-center p-4"
+                    style={{ backgroundColor: selectedColor?.hex || '#111827' }}
+                  >
+                    <span className="text-5xl drop-shadow">👕</span>
+                    <span className="mt-2 rounded-full bg-white/90 px-2.5 py-0.5 text-[10px] font-extrabold text-slate-900">
+                      Sin estampado
+                    </span>
                   </div>
-                  <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-100/80 text-[11px] font-bold text-slate-600">
-                        <tr>
-                          <th className="px-3 py-1.5">Talla</th>
-                          <th className="px-3 py-1.5">Ancho de pecho</th>
-                          <th className="px-3 py-1.5">Largo</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-slate-700">
-                        {SIZE_CHART.map((row) => (
-                          <tr
-                            key={row.size}
-                            className={(sizeQtys[row.size] || 0) > 0 ? 'bg-slate-900/5 font-bold text-slate-900' : ''}
-                          >
-                            <td className="px-3 py-1.5">{row.size}</td>
-                            <td className="px-3 py-1.5">{row.chest}</td>
-                            <td className="px-3 py-1.5">{row.length}</td>
-                          </tr>
+                  <div className="flex flex-1 flex-col justify-between p-3">
+                    <div>
+                      <div className="mb-1.5 flex items-center gap-1">
+                        {payload.colors.slice(0, 5).map((c) => (
+                          <span
+                            key={c.name}
+                            className="h-3 w-3 rounded-full border border-black/15"
+                            style={{ backgroundColor: c.hex }}
+                          />
                         ))}
-                      </tbody>
-                    </table>
+                      </div>
+                      <h3 className="text-xs font-extrabold text-slate-900 sm:text-sm">
+                        Camisa Lisa ({payload.brandName})
+                      </h3>
+                      <p className="mt-1 text-sm font-black text-slate-900 sm:text-base">
+                        {money(payload.priceNormal || 30000)}
+                      </p>
+                    </div>
+                    <div className="mt-2.5">
+                      <span className="inline-flex w-full items-center justify-center rounded-full border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 transition group-hover:bg-slate-100">
+                        Elegir talla
+                      </span>
+                    </div>
                   </div>
-                  <p className="mt-2 text-[11px] text-slate-500">
-                    Tip: mide una camisa tuya sobre una mesa de axila a axila para comparar el ancho.
-                  </p>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900">
-                    {draftTotalQty > 0
-                      ? selectedSizeEntries.map((e) => `${e.qty}× ${e.size}`).join(' · ')
-                      : 'Ninguna talla seleccionada'}
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    {draftTotalQty} {draftTotalQty === 1 ? 'prenda' : 'prendas'} × {money(unitPrice)}
-                  </div>
-                </div>
-                <div className="text-base font-extrabold tabular-nums text-slate-900">
-                  {money(total)}
                 </div>
               </div>
-            </section>
+            )}
 
-            <div className="rounded-[22px] border border-dashed border-slate-300 bg-white/75 p-3 text-center">
-              <button
-                type="button"
-                onClick={() => handleAddToCart(true)}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-full border border-slate-300 bg-slate-50 px-4 text-xs font-bold text-slate-900 shadow-sm transition hover:border-slate-400 hover:bg-slate-100 active:scale-[0.99]"
-              >
-                + Agregar otra camisa distinta
-              </button>
-              <p className="mt-1.5 text-[11px] text-slate-500">
-                ¿Quieres agregar otro diseño o color distinto en el mismo pedido? Agrégalo aquí.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* PASO 3: RESUMEN DEL PEDIDO Y DATOS DE ENTREGA */}
-        {step === 2 && (
-          <div className="space-y-3">
-            {/* RESUMEN VISIBLE DEL PEDIDO */}
-            <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold tracking-tight text-slate-900">
-                    Tu pedido ({effectiveTotalQty} {effectiveTotalQty === 1 ? 'prenda' : 'prendas'})
-                  </h2>
-                  <p className="text-[11px] text-slate-500">Revisa los detalles antes de confirmar</p>
-                </div>
+            {!isLoadingDesigns && filteredShopDesigns.length === 0 && (
+              <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-6 text-center">
+                <p className="text-sm font-bold text-slate-700">No encontramos diseños con ese filtro.</p>
                 <button
                   type="button"
                   onClick={() => {
-                    if (justAddedToCart) goToStep(0);
-                    else handleAddToCart(true);
+                    setSearchQuery('');
+                    setClientCampaign('all');
                   }}
-                  className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-800 transition hover:bg-slate-100 active:scale-95"
+                  className="mt-2 rounded-full bg-slate-900 px-4 py-2 text-xs font-bold text-white"
                 >
-                  + Agregar otra
+                  Ver todos los diseños
                 </button>
               </div>
+            )}
+          </div>
+        )}
 
-              <ul className="divide-y divide-slate-100">
-                {effectiveOrderItems.map((it) => {
-                  const isBack = it.placement === 'back';
-                  return (
-                    <li key={it.id} className="flex items-center gap-3 py-2.5">
-                      <div
-                        className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-black/10 p-1 shadow-sm"
-                        style={{ backgroundColor: it.colorHex || '#111827' }}
-                      >
-                        {it.photoUrl ? (
-                          <img
-                            src={it.photoUrl}
-                            alt={it.designName || 'Diseño'}
-                            className="h-full w-full object-contain"
-                          />
-                        ) : (
-                          <span className="text-lg">👕</span>
-                        )}
-                        <span className="absolute inset-x-0 bottom-0 bg-black/65 text-center text-[8px] font-bold text-white">
-                          {isBack ? 'Espalda' : 'Frente'}
-                        </span>
-                      </div>
+        {/* ================= VISTA 2: FICHA DE PRODUCTO ESTILO SHOPIFY ================= */}
+        {storeView === 'product' && (
+          <div className="space-y-4">
+            {/* Barra de navegación superior */}
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => openStoreView('shop')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50 active:scale-95"
+              >
+                ← Volver al catálogo
+              </button>
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-bold text-slate-900">
-                            {it.colorName} · Talla {it.size}
-                          </span>
-                          {it.id.startsWith('__draft__') && (
-                            <button
-                              type="button"
-                              onClick={() => goToStep(0)}
-                              className="text-[11px] font-semibold text-slate-500 underline hover:text-slate-900"
-                            >
-                              Editar
-                            </button>
-                          )}
-                        </div>
-                        <div className="truncate text-[11px] text-slate-500">
-                          {it.designName
-                            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-                            : 'Camisa Lisa'}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOrderItemQty(it.id, -1)}
-                            aria-label="Restar unidad"
-                            className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-100"
-                          >
-                            −
-                          </button>
-                          <span className="px-1.5 text-xs font-extrabold text-slate-900">{it.qty}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleOrderItemQty(it.id, 1)}
-                            aria-label="Sumar unidad"
-                            className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-100"
-                          >
-                            +
-                          </button>
-                        </div>
-                        <div className="min-w-[68px] text-right text-xs font-extrabold text-slate-900">
-                          {money(it.qty * it.unitPrice)}
-                        </div>
-                        {effectiveOrderItems.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveOrderItem(it.id)}
-                            className="p-1 text-xs font-bold text-rose-500 hover:text-rose-700"
-                            title="Quitar prenda"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-
-              <div className="flex items-center justify-between border-t border-slate-100 pt-2.5 text-sm">
-                <span className="font-semibold text-slate-600">Total del pedido</span>
-                <span className="text-lg font-extrabold text-slate-900">{money(effectiveTotalPrice)}</span>
-              </div>
-            </section>
-
-            {/* DATOS DE CONTACTO Y ENTREGA */}
-            <section
-              ref={deliverySectionRef}
-              className={`space-y-3 rounded-[24px] border bg-white p-4 shadow-sm transition ${
-                deliveryError ? 'border-red-400 ring-2 ring-red-500/40' : 'border-slate-200/80'
-              }`}
-            >
-              <div>
-                <h2 className="text-sm font-semibold tracking-tight text-slate-900">
-                  Tus datos de contacto <span className="text-red-500">*</span>
-                </h2>
-                <p className="text-[11px] text-slate-500">Nombre y WhatsApp obligatorios para confirmar</p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <label htmlFor="buyer-name" className="block text-xs font-semibold text-slate-600">
-                    Nombre completo *
-                  </label>
-                  <input
-                    id="buyer-name"
-                    type="text"
-                    autoComplete="name"
-                    maxLength={80}
-                    value={customerName}
-                    onChange={(e) => {
-                      setCustomerName(e.target.value);
-                      setDeliveryError(null);
-                    }}
-                    placeholder="Tu nombre *"
-                    className={`w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none ${
-                      deliveryError && !isNameValid
-                        ? 'border-red-400 bg-red-50/40 focus:border-red-500'
-                        : 'border-slate-200 focus:border-slate-900'
-                    }`}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="buyer-phone" className="block text-xs font-semibold text-slate-600">
-                    Teléfono / WhatsApp *
-                  </label>
-                  <input
-                    id="buyer-phone"
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="tel"
-                    maxLength={24}
-                    value={customerPhone}
-                    onChange={(e) => {
-                      setCustomerPhone(e.target.value);
-                      setDeliveryError(null);
-                    }}
-                    placeholder="Ej. 9999-9999 *"
-                    className={`w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none ${
-                      deliveryError && !isPhoneValid
-                        ? 'border-red-400 bg-red-50/40 focus:border-red-500'
-                        : 'border-slate-200 focus:border-slate-900'
-                    }`}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="buyer-address" className="block text-xs font-semibold text-slate-600">
-                    Dirección o ciudad (opcional)
-                  </label>
-                  <input
-                    id="buyer-address"
-                    type="text"
-                    autoComplete="street-address"
-                    maxLength={300}
-                    value={customerAddress}
-                    onChange={(e) => setCustomerAddress(e.target.value)}
-                    placeholder="Ciudad o referencia"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm font-medium text-slate-900 placeholder-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {deliveryError && (
-                <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
-                  🔒 {deliveryError}
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="catalog-payment-method"
-                  className="block text-xs font-semibold text-slate-600"
+              <div className="inline-flex rounded-full border border-slate-200 bg-white p-1 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setProductPreviewMode('photo')}
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                    productPreviewMode === 'photo'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  Forma de pago
-                </label>
-                <div className="relative">
-                  <select
-                    id="catalog-payment-method"
-                    value={selectedPaymentMethod}
-                    onChange={(e) => setSelectedPaymentMethod(e.target.value)}
-                    className="w-full appearance-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 pr-9 text-sm font-semibold text-slate-900 transition focus:border-slate-900 focus:bg-white focus:outline-none"
-                  >
-                    {paymentOptions.map((method) => (
-                      <option key={method} value={method}>
-                        {method}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">
-                    ▾
-                  </span>
-                </div>
-                {paymentPending && (
-                  <p className="text-[11px] font-medium text-amber-700">
-                    ⏳ Quedará registrado como pago pendiente / contra entrega.
-                  </p>
+                  📷 Foto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProductPreviewMode('3d')}
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                    productPreviewMode === '3d'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  🧊 Ver en 3D
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {/* Columna Izquierda: Foto limpia o Visor 3D opcional */}
+              <div>
+                {productPreviewMode === '3d' ? (
+                  <InteractiveShirt3D
+                    hex={selectedColor?.hex || '#111827'}
+                    colorName={selectedColor?.name || ''}
+                    brandName={payload.brandName}
+                    designUrl={designUrl}
+                    placement={placement}
+                    designScale={scale}
+                    designOffsetX={offsetX}
+                    designOffsetY={offsetY}
+                    onDesignChange={(patch) => {
+                      userTouchedDesignRef.current = true;
+                      if (patch.placement !== undefined) setPlacement(patch.placement);
+                      if (patch.offsetX !== undefined) setOffsetX(patch.offsetX);
+                      if (patch.offsetY !== undefined) setOffsetY(patch.offsetY);
+                    }}
+                    onUploadFile={handleCustomFileUpload}
+                    boutiqueTheme={boutiqueTheme}
+                    colorOptions={payload.colors.map((c) => ({
+                      id: resolveColorId(c) || c.id || c.name,
+                      name: c.name,
+                      hex: c.hex,
+                      available: getColorTotalStock(c) > 0
+                    }))}
+                    activeColorId={resolveColorId(selectedColor) || selectedColor?.id || selectedColor?.name}
+                    onSelectColor={(cid) => {
+                      const found = payload.colors.find(
+                        (x) => (resolveColorId(x) || x.id || x.name) === cid || x.name === cid
+                      );
+                      if (found) handleSelectColor(found);
+                    }}
+                    defaultViewMode="3d"
+                    autoMotion
+                    wizardStep="studio"
+                  />
+                ) : (
+                  <div className="overflow-hidden rounded-[28px] border border-slate-200/80 bg-white shadow-sm">
+                    <div
+                      className="relative flex aspect-square w-full items-center justify-center p-8"
+                      style={{ backgroundColor: selectedColor?.hex || '#111827' }}
+                    >
+                      {designUrl ? (
+                        <img
+                          src={designUrl}
+                          alt={selectedDesignName || 'Diseño'}
+                          className="h-full w-full object-contain drop-shadow-xl"
+                        />
+                      ) : (
+                        <div className="text-center text-white/90">
+                          <div className="text-7xl">👕</div>
+                          <p className="mt-2 text-xs font-bold uppercase tracking-wider">Camisa Lisa</p>
+                        </div>
+                      )}
+                      <div className="absolute bottom-3 left-3 rounded-full bg-black/70 px-3 py-1 text-xs font-bold text-white backdrop-blur-md">
+                        {selectedColor?.name || 'Color'} · {designUrl ? (placement === 'back' ? 'Espalda' : 'Frente') : 'Lisa'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => customUploadInputRef.current?.click()}
+                        className="absolute bottom-3 right-3 rounded-full bg-white/95 px-3 py-1 text-xs font-bold text-slate-900 shadow hover:bg-white"
+                      >
+                        📤 Cambiar foto
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
 
-              <div className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600">
-                📦 Confirmamos tiempo de producción y costo de envío por WhatsApp antes de despachar.
-              </div>
-
-              {customerCart.length === 0 && readyMadeMatch && (
-                <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                  ⚡ Disponible para entrega inmediata en talla {readyMadeMatch.size}.
+              {/* Columna Derecha: Opciones simples estilo Shopify */}
+              <div className="space-y-4 rounded-[28px] border border-slate-200/80 bg-white p-5 shadow-sm">
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="text-lg font-black tracking-tight text-slate-900 sm:text-xl">
+                      {designUrl ? selectedDesignName || 'Camisa Personalizada' : `Camisa Lisa (${payload.brandName})`}
+                    </h2>
+                    {selectedDesignCode && (
+                      <span className="shrink-0 rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-600">
+                        {selectedDesignCode}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="text-2xl font-black text-slate-900">
+                      {money(designUrl ? (payload.priceCustom || 35000) : (payload.priceNormal || 30000))}
+                    </span>
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                      ✓ Calidad Premium
+                    </span>
+                  </div>
                 </div>
-              )}
-            </section>
+
+                {/* 1. Selector de Color */}
+                <div className="space-y-2 border-t border-slate-100 pt-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-700">
+                      1. Color: <strong className="text-slate-900">{selectedColor?.name}</strong>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {payload.colors.map((c) => {
+                      const compat = activeDesignObj ? isColorCompatibleWithDesign(c, activeDesignObj).allowed : true;
+                      const isActive = selectedColor?.name === c.name;
+                      return (
+                        <button
+                          key={c.name}
+                          type="button"
+                          disabled={!compat}
+                          onClick={() => handleSelectColor(c)}
+                          title={compat ? c.name : `${c.name} (no recomendado para este diseño)`}
+                          className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-bold transition ${
+                            isActive
+                              ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                              : compat
+                              ? 'border-slate-200 bg-white text-slate-800 hover:border-slate-400'
+                              : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300 opacity-50'
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-4 rounded-full border border-black/20"
+                            style={{ backgroundColor: c.hex }}
+                          />
+                          <span>{c.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Ubicación (solo si hay diseño) */}
+                {designUrl && (
+                  <div className="space-y-2 border-t border-slate-100 pt-3">
+                    <span className="block text-xs font-bold text-slate-700">2. ¿Dónde quieres el estampado?</span>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['back', 'center'] as const).map((side) => {
+                        const isSide = placement === side || (side === 'center' && placement !== 'back');
+                        return (
+                          <button
+                            key={side}
+                            type="button"
+                            onClick={() => setPlacement(side)}
+                            className={`rounded-2xl border py-2.5 text-xs font-extrabold transition ${
+                              isSide
+                                ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {side === 'back' ? '👕 En la Espalda' : '👕 En el Frente'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Tallas estilo Shopify */}
+                <div className="space-y-2.5 border-t border-slate-100 pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-700">
+                      {designUrl ? '3.' : '2.'} Elige tu talla y cantidad
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSizeGuide((v) => !v)}
+                      className="text-xs font-bold text-indigo-600 underline hover:text-indigo-800"
+                    >
+                      {showSizeGuide ? 'Ocultar medidas' : '📏 Guía de tallas'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {payload.sizes.map((sz) => {
+                      const st = getSizeStock(selectedColor, sz);
+                      const q = sizeQtys[sz] || 0;
+                      const active = q > 0;
+                      return (
+                        <div
+                          key={sz}
+                          onClick={() => {
+                            if (q === 0) setSizeQty(sz, 1);
+                          }}
+                          className={`flex flex-col items-center justify-between rounded-2xl border p-2.5 transition ${
+                            active
+                              ? 'border-slate-900 bg-slate-900/[0.04] ring-1 ring-slate-900'
+                              : 'cursor-pointer border-slate-200 bg-white hover:border-slate-400'
+                          }`}
+                        >
+                          <div className="text-sm font-black text-slate-900">{sz}</div>
+                          <div className={`text-[10px] font-semibold ${st > 0 ? 'text-emerald-600' : 'text-amber-600'}`}>
+                            {st > 0 ? 'En stock' : 'Encargo'}
+                          </div>
+                          {active ? (
+                            <div className="mt-1.5 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => setSizeQty(sz, q - 1)}
+                                className="flex h-6 w-6 items-center justify-center rounded-full border border-slate-300 bg-white text-xs font-black text-slate-800"
+                              >
+                                −
+                              </button>
+                              <span className="min-w-[16px] text-center text-xs font-black text-slate-900">{q}</span>
+                              <button
+                                type="button"
+                                onClick={() => setSizeQty(sz, q + 1)}
+                                className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-xs font-black text-white"
+                              >
+                                +
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="mt-1.5 text-[10px] font-bold text-slate-400">Tocar</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {showSizeGuide && (
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="mb-1.5 text-xs font-bold text-slate-800">Medidas aproximadas (Corte Unisex)</div>
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-[11px] text-slate-500">
+                            <th className="py-1">Talla</th>
+                            <th className="py-1">Ancho pecho</th>
+                            <th className="py-1">Largo</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {SIZE_CHART.map((row) => (
+                            <tr key={row.size}>
+                              <td className="py-1 font-bold">{row.size}</td>
+                              <td className="py-1">{row.chest}</td>
+                              <td className="py-1">{row.length}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Botones grandes de compra (desktop inline + también fijos abajo en móvil) */}
+                <div className="space-y-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={draftTotalQty === 0}
+                    onClick={() => handleAddToCart(true)}
+                    className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-full bg-slate-900 px-5 text-sm font-extrabold text-white shadow-md transition hover:bg-slate-800 active:scale-[0.99] disabled:opacity-40"
+                  >
+                    <span>🛒</span>
+                    <span>
+                      {draftTotalQty > 0
+                        ? `Agregar al carrito — ${money(total)}`
+                        : 'Elige una talla arriba'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={draftTotalQty === 0}
+                    onClick={() => handleAddToCart(false)}
+                    className="flex min-h-[42px] w-full items-center justify-center rounded-full border border-slate-300 bg-white px-4 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    + Agregar y seguir viendo más diseños
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= VISTA 3: CARRITO Y CHECKOUT RÁPIDO ================= */}
+        {storeView === 'cart' && (
+          <div className="mx-auto max-w-2xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => openStoreView('shop')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
+              >
+                ← Seguir comprando
+              </button>
+              <span className="text-xs font-bold text-slate-500">
+                {effectiveTotalQty} {effectiveTotalQty === 1 ? 'prenda' : 'prendas'}
+              </span>
+            </div>
+
+            {effectiveOrderItems.length === 0 ? (
+              <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+                <div className="text-4xl">🛒</div>
+                <h2 className="mt-2 text-base font-extrabold text-slate-900">Tu carrito está vacío</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Explora nuestro catálogo y toca cualquier diseño para agregarlo en segundos.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openStoreView('shop')}
+                  className="mt-4 rounded-full bg-slate-900 px-6 py-3 text-sm font-bold text-white shadow"
+                >
+                  Ver catálogo de camisas
+                </button>
+              </div>
+            ) : (
+              <>
+                <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-extrabold text-slate-900">Tu Carrito</h2>
+                    <button
+                      type="button"
+                      onClick={() => openStoreView('shop')}
+                      className="text-xs font-bold text-indigo-600 hover:underline"
+                    >
+                      + Agregar otra camisa
+                    </button>
+                  </div>
+
+                  <ul className="divide-y divide-slate-100">
+                    {effectiveOrderItems.map((it) => {
+                      const isBack = it.placement === 'back';
+                      return (
+                        <li key={it.id} className="flex items-center gap-3 py-3">
+                          <div
+                            className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-black/10 p-1.5 shadow-sm"
+                            style={{ backgroundColor: it.colorHex || '#111827' }}
+                          >
+                            {it.photoUrl ? (
+                              <img src={it.photoUrl} alt={it.designName || 'Diseño'} className="h-full w-full object-contain" />
+                            ) : (
+                              <span className="text-xl">👕</span>
+                            )}
+                            <span className="absolute inset-x-0 bottom-0 bg-black/65 text-center text-[8px] font-bold text-white">
+                              {isBack ? 'Espalda' : 'Frente'}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-extrabold text-slate-900 sm:text-sm">
+                              {it.designName || 'Camisa Lisa'}
+                            </div>
+                            <div className="truncate text-xs text-slate-500">
+                              {it.colorName} · Talla <strong>{it.size}</strong>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOrderItemQty(it.id, -1)}
+                                className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-black text-slate-700 shadow-sm"
+                              >
+                                −
+                              </button>
+                              <span className="px-2 text-xs font-black text-slate-900">{it.qty}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleOrderItemQty(it.id, 1)}
+                                className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-black text-slate-700 shadow-sm"
+                              >
+                                +
+                              </button>
+                            </div>
+                            <div className="min-w-[68px] text-right text-xs font-black text-slate-900">
+                              {money(it.qty * it.unitPrice)}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveOrderItem(it.id)}
+                              className="p-1 text-xs font-bold text-rose-500 hover:text-rose-700"
+                              title="Quitar"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  <div className="flex items-center justify-between border-t border-slate-100 pt-3">
+                    <span className="text-sm font-bold text-slate-600">Total a pagar</span>
+                    <span className="text-xl font-black text-slate-900">{money(effectiveTotalPrice)}</span>
+                  </div>
+                </section>
+
+                {/* Checkout 3 campos simples */}
+                <section
+                  ref={deliverySectionRef}
+                  className={`space-y-3 rounded-[24px] border bg-white p-4 shadow-sm ${
+                    deliveryError ? 'border-red-400 ring-2 ring-red-500/30' : 'border-slate-200/80'
+                  }`}
+                >
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">Datos para tu entrega</h2>
+                    <p className="text-xs text-slate-500">Solo necesitamos tu nombre y WhatsApp para confirmar</p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label htmlFor="buyer-name" className="block text-xs font-bold text-slate-700">
+                        Tu nombre *
+                      </label>
+                      <input
+                        id="buyer-name"
+                        type="text"
+                        autoComplete="name"
+                        maxLength={80}
+                        value={customerName}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          setDeliveryError(null);
+                        }}
+                        placeholder="Ej. María López"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="buyer-phone" className="block text-xs font-bold text-slate-700">
+                        Tu WhatsApp *
+                      </label>
+                      <input
+                        id="buyer-phone"
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
+                        maxLength={24}
+                        value={customerPhone}
+                        onChange={(e) => {
+                          setCustomerPhone(e.target.value);
+                          setDeliveryError(null);
+                        }}
+                        placeholder="Ej. 9999-9999"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label htmlFor="buyer-address" className="block text-xs font-bold text-slate-700">
+                        Ciudad o dirección (opcional)
+                      </label>
+                      <input
+                        id="buyer-address"
+                        type="text"
+                        maxLength={300}
+                        value={customerAddress}
+                        onChange={(e) => setCustomerAddress(e.target.value)}
+                        placeholder="Ej. Tegucigalpa, Col. Kennedy"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="catalog-payment-method" className="block text-xs font-bold text-slate-700">
+                        Forma de pago
+                      </label>
+                      <select
+                        id="catalog-payment-method"
+                        value={selectedPaymentMethod}
+                        onChange={(e) => setSelectedPaymentMethod(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                      >
+                        {paymentOptions.map((method) => (
+                          <option key={method} value={method}>
+                            {method}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {deliveryError && (
+                    <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                      ⚠️ {deliveryError}
+                    </div>
+                  )}
+
+                  {customerCart.length === 0 && readyMadeMatch && (
+                    <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                      ⚡ Disponible para entrega inmediata en talla {readyMadeMatch.size}.
+                    </div>
+                  )}
+
+                  <div className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600">
+                    📦 Confirmamos tu pedido y costo de envío por WhatsApp antes de despachar.
+                  </div>
+                </section>
+              </>
+            )}
           </div>
         )}
       </div>
 
-      {/* BARRA INFERIOR DEL ASISTENTE (ATRÁS / SIGUIENTE / CONFIRMAR) */}
-      <div
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-black/[0.08] bg-white/95 px-3 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] backdrop-blur-xl sm:px-4 sm:py-3"
-        style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom))' }}
-      >
-        <div className="mx-auto max-w-2xl space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 truncate text-xs font-medium text-slate-500">
-              {effectiveOrderItems.length === 1
-                ? `${effectiveOrderItems[0].colorName} · ${
-                    effectiveOrderItems[0].placement === 'back' ? 'Espalda' : 'Frente'
-                  } · Talla ${effectiveOrderItems[0].size} · ${effectiveTotalQty} ${
-                    effectiveTotalQty === 1 ? 'ud' : 'uds'
-                  }${
-                    effectiveOrderItems[0].designName ? ` · ${effectiveOrderItems[0].designName}` : ''
-                  }`
-                : `${effectiveOrderItems.length} diseños/prendas · ${effectiveTotalQty} uds en tu pedido`}
-            </div>
-            <div className="shrink-0 text-base font-bold tracking-tight text-slate-900 sm:text-lg">
-              {money(effectiveTotalPrice)}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-[auto_1fr] gap-2">
+      {/* BARRA INFERIOR FIJA ESTILO SHOPIFY */}
+      {storeView === 'shop' && cartTotalQty > 0 && (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] backdrop-blur-xl"
+          style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+        >
+          <div className="mx-auto max-w-2xl">
             <button
               type="button"
-              onClick={() => goToStep(step - 1)}
-              disabled={step === 0}
-              className="inline-flex min-h-[48px] items-center justify-center rounded-full border border-slate-300 bg-white px-5 text-sm font-bold text-slate-800 shadow-sm transition active:scale-95 disabled:opacity-30"
+              onClick={() => openStoreView('cart')}
+              className="flex min-h-[50px] w-full items-center justify-between rounded-full bg-slate-900 px-5 text-sm font-extrabold text-white shadow-lg transition hover:bg-slate-800 active:scale-[0.99]"
             >
-              ← Atrás
+              <span>🛒 Ver mi carrito ({cartTotalQty})</span>
+              <span>{money(customerCart.reduce((s, it) => s + it.qty * it.unitPrice, 0))} →</span>
             </button>
-            {step < WIZARD_LAST ? (
-              <button
-                type="button"
-                onClick={() => goToStep(step + 1)}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
-              >
-                {step === 0 ? 'Elegir tallas →' : 'Revisar pedido →'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleSendOrderWhatsApp()}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-[#25D366] px-5 text-sm font-bold text-white shadow-md transition hover:bg-[#1ebe5b] active:scale-95"
-              >
-                {isDeliveryReady ? '✅ Enviar pedido por WhatsApp' : '🔒 Completa nombre y WhatsApp'}
-              </button>
-            )}
           </div>
         </div>
-      </div>
+      )}
+
+      {storeView === 'cart' && effectiveOrderItems.length > 0 && (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] backdrop-blur-xl"
+          style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+        >
+          <div className="mx-auto max-w-2xl">
+            <button
+              type="button"
+              onClick={() => void handleSendOrderWhatsApp()}
+              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-full bg-[#25D366] px-5 text-sm font-extrabold text-white shadow-lg transition hover:bg-[#1ebe5b] active:scale-[0.99]"
+            >
+              {isDeliveryReady
+                ? `💬 Confirmar pedido por WhatsApp — ${money(effectiveTotalPrice)}`
+                : 'Completa tu nombre y WhatsApp arriba'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE FICHA VISUAL / PDF CON FOTITO DEL DISEÑO */}
       <Modal
