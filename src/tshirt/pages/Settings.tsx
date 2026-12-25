@@ -269,36 +269,137 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Precio Base (L)
-            </label>
-            <MoneyInput
-              value={settings.priceNormal}
-              onChange={(c) => c !== null && updateSettings({ priceNormal: c })}
-            />
-            <p className="mt-1 text-[11px] text-slate-400">Sin diseño (ej. L 300.00)</p>
+        {/* PRECIOS DE TIENDA, OFERTA Y DESCUENTO POR VOLUMEN */}
+        <div className="space-y-4 border-t border-slate-100 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">🏷️ Precios de Tienda, Ofertas y Mayoreo</h3>
+              <p className="text-xs text-slate-500">
+                Cualquier cambio aquí actualiza el precio que ven tus clientes en #tienda al instante
+              </p>
+            </div>
+            {(settings.priceCompareAt || 0) > (settings.priceCustom || 35000) && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1 text-xs font-extrabold text-rose-700 ring-1 ring-rose-200">
+                🔥 OFERTA ACTIVA (-
+                {Math.round(
+                  (((settings.priceCompareAt || 0) - (settings.priceCustom || 35000)) /
+                    (settings.priceCompareAt || 1)) *
+                    100
+                )}
+                %)
+              </span>
+            )}
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Precio con Diseño (L)
-            </label>
-            <MoneyInput
-              value={settings.priceCustom || 35000}
-              onChange={(c) => c !== null && updateSettings({ priceCustom: c })}
-            />
-            <p className="mt-1 text-[11px] text-slate-400">Con diseño A3/A4 (ej. L 350.00)</p>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Precio Normal / Antes (L)
+              </label>
+              <MoneyInput
+                value={settings.priceCompareAt || 0}
+                onChange={(c) => c !== null && updateSettings({ priceCompareAt: c })}
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                Aparece tachado (ej. L 420). Pon 0 para quitar oferta
+              </p>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-emerald-700">
+                Precio de Oferta / Venta (L)
+              </label>
+              <MoneyInput
+                value={settings.priceCustom || 35000}
+                onChange={(c) => c !== null && updateSettings({ priceCustom: c })}
+              />
+              <p className="mt-1 text-[11px] text-slate-400">Camisa con diseño (ej. L 350.00)</p>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Camisa Lisa (L)
+              </label>
+              <MoneyInput
+                value={settings.priceNormal}
+                onChange={(c) => c !== null && updateSettings({ priceNormal: c })}
+              />
+              <p className="mt-1 text-[11px] text-slate-400">Sin estampado (ej. L 300.00)</p>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Envío (L)</label>
+              <MoneyInput
+                value={settings.shipping}
+                onChange={(c) => c !== null && updateSettings({ shipping: c })}
+              />
+              <p className="mt-1 text-[11px] text-slate-400">Tarifa estándar</p>
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Envío (L)</label>
-            <MoneyInput
-              value={settings.shipping}
-              onChange={(c) => c !== null && updateSettings({ shipping: c })}
-            />
-            <p className="mt-1 text-[11px] text-slate-400">Tarifa estándar</p>
+
+          {/* Descuento automático por volumen */}
+          <div className="space-y-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm font-bold text-slate-900">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 rounded accent-indigo-600"
+                  checked={Boolean(settings.enableWholesale)}
+                  onChange={(e) =>
+                    updateSettings({
+                      enableWholesale: e.target.checked,
+                      wholesaleMin: Math.max(2, Number(settings.wholesaleMin) || 3),
+                      priceWholesale: settings.priceWholesale || 30000
+                    })
+                  }
+                />
+                <span>📉 Activar precio más bajo por cantidad (Mayoreo / Volumen)</span>
+              </label>
+              <span className="text-[11px] font-semibold text-indigo-700">
+                {settings.enableWholesale ? 'Activo en tienda' : 'Desactivado'}
+              </span>
+            </div>
+
+            {settings.enableWholesale && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Baja el precio llevando desde (camisas)
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={100}
+                    className="input"
+                    value={Math.max(2, Number(settings.wholesaleMin) || 3)}
+                    onChange={(e) => {
+                      const n = Math.max(2, Math.floor(Number(e.target.value) || 3));
+                      updateSettings({ wholesaleMin: n });
+                    }}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Ej. 3, 6 o 12 unidades</p>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Nuevo precio por camisa (L)
+                  </label>
+                  <MoneyInput
+                    value={settings.priceWholesale || 30000}
+                    onChange={(c) => c !== null && updateSettings({ priceWholesale: c })}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Ej. L 300.00 c/u llevando 3+</p>
+                </div>
+                <div className="flex items-center rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-700">
+                  <div>
+                    <div className="font-extrabold text-indigo-900">Vista previa del cliente:</div>
+                    <p className="mt-0.5 text-[11px]">
+                      🔥 Lleva <strong>{Math.max(2, Number(settings.wholesaleMin) || 3)}+</strong> camisas y paga solo{' '}
+                      <strong>L {((settings.priceWholesale || 30000) / 100).toFixed(2)}</strong> c/u
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-          <div>
+
+          <div className="max-w-xs">
             <label className="mb-1 block text-xs font-semibold text-slate-600">
               Alerta Stock Bajo
             </label>

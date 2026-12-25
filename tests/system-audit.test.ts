@@ -952,4 +952,30 @@ test('27. WebAssembly Rust (public/creativos_core.wasm) ejecuta cálculo fiscal 
   assert.ok(zplRes.payload.startsWith('^XA') && zplRes.payload.includes('BXF-WASM-77'));
 });
 
+test('28. Catálogo público publica precio normal tachado (oferta) y descuento automático por volumen desde Ajustes', () => {
+  const s = getState();
+  s.settings.priceNormal = 30000;
+  s.settings.priceCustom = 35000;
+  s.settings.priceCompareAt = 42000;
+  s.settings.enableWholesale = true;
+  s.settings.wholesaleMin = 3;
+  s.settings.priceWholesale = 30000;
+
+  const pubOn = buildPublicCatalog(s);
+  assert.equal(pubOn.priceNormal, 30000);
+  assert.equal(pubOn.priceCustom, 35000);
+  assert.equal(pubOn.priceCompareAt, 42000);
+  assert.equal(pubOn.enableWholesale, true);
+  assert.equal(pubOn.wholesaleMin, 3);
+  assert.equal(pubOn.priceWholesale, 30000);
+
+  // Al apagar oferta (compareAt <= priceCustom) y apagar mayoreo, el catálogo los desactiva limpiamente
+  s.settings.priceCompareAt = 0;
+  s.settings.enableWholesale = false;
+  const pubOff = buildPublicCatalog(s);
+  assert.equal(pubOff.priceCompareAt, 0);
+  assert.equal(pubOff.enableWholesale, false);
+});
+
+
 

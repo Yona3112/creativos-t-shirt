@@ -1122,6 +1122,12 @@ export function CustomerCatalogView({
       priceCustom: hasAuthoritativeBase
         ? base.priceCustom
         : state.settings.priceCustom || base.priceCustom,
+      priceCompareAt: hasAuthoritativeBase
+        ? base.priceCompareAt
+        : state.settings.priceCompareAt ?? base.priceCompareAt,
+      enableWholesale: hasAuthoritativeBase
+        ? base.enableWholesale
+        : state.settings.enableWholesale ?? base.enableWholesale,
       priceWholesale: hasAuthoritativeBase
         ? base.priceWholesale
         : state.settings.priceWholesale || base.priceWholesale,
@@ -1367,9 +1373,47 @@ export function CustomerCatalogView({
     );
   }, [state.readyMadeStock, hasDesign, selectedColor, selectedSizeEntries, selectedDesignName]);
 
-  // Precio automático según tipo de prenda (Lisa vs Estampada)
-  const unitPrice = hasDesign ? (payload.priceCustom || 35000) : (payload.priceNormal || 30000);
+  // Precios de Tienda: Oferta (tachado) + Descuento automático por volumen / mayoreo
+  const baseCustomPrice = payload.priceCustom || 35000;
+  const basePlainPrice = payload.priceNormal || 30000;
+  const compareAtPrice = payload.priceCompareAt || 0;
+  const hasOffer = compareAtPrice > baseCustomPrice;
+  const offerPercent = hasOffer
+    ? Math.max(1, Math.round(((compareAtPrice - baseCustomPrice) / compareAtPrice) * 100))
+    : 0;
+  const wholesaleMin = Math.max(2, Math.round(Number(payload.wholesaleMin) || 3));
+  const wholesaleCustomPrice = payload.priceWholesale || 0;
+  const wholesaleEnabled =
+    Boolean(payload.enableWholesale) &&
+    wholesaleCustomPrice > 0 &&
+    wholesaleCustomPrice < baseCustomPrice;
+  const wholesalePlainPrice = wholesaleEnabled
+    ? Math.min(basePlainPrice, wholesaleCustomPrice)
+    : basePlainPrice;
+
+  const cartTotalQty = customerCart.reduce((sum, it) => sum + it.qty, 0);
+  const projectedUnits = justAddedToCart
+    ? Math.max(cartTotalQty, draftTotalQty)
+    : cartTotalQty + draftTotalQty;
+  const isWholesaleProjected = wholesaleEnabled && projectedUnits >= wholesaleMin;
+  const unitsLeftForWholesale = wholesaleEnabled ? Math.max(0, wholesaleMin - projectedUnits) : 0;
+
+  const regularUnitPrice = hasDesign ? baseCustomPrice : basePlainPrice;
+  const unitPrice = isWholesaleProjected
+    ? hasDesign
+      ? wholesaleCustomPrice
+      : wholesalePlainPrice
+    : regularUnitPrice;
   const total = draftTotalQty * unitPrice;
+  const regularDraftTotal = draftTotalQty * regularUnitPrice;
+  const draftVolumeSavings = Math.max(0, regularDraftTotal - total);
+
+  const isItemStamped = (it: CustomerCartItem) =>
+    Boolean(it.designName || it.photoUrl || it.designId);
+  const regularPriceForItem = (it: CustomerCartItem) =>
+    isItemStamped(it) ? baseCustomPrice : basePlainPrice;
+  const wholesalePriceForItem = (it: CustomerCartItem) =>
+    isItemStamped(it) ? wholesaleCustomPrice : wholesalePlainPrice;
 
   const currentDraftItems: CustomerCartItem[] = useMemo(
     () =>
@@ -1413,7 +1457,6 @@ export function CustomerCatalogView({
       (it) =>
         it.colorName === incoming.colorName &&
         it.size === incoming.size &&
-        it.unitPrice === incoming.unitPrice &&
         (it.designId || null) === (incoming.designId || null) &&
         (it.designName || null) === (incoming.designName || null) &&
         it.placement === incoming.placement
@@ -1427,18 +1470,57 @@ export function CustomerCatalogView({
   };
 
   const effectiveOrderItems: CustomerCartItem[] = useMemo(() => {
-    if (justAddedToCart && customerCart.length > 0) return customerCart;
-    if (customerCart.length === 0) return currentDraftItems;
-    return currentDraftItems.reduce(
-      (acc, item) => mergeCartItems(acc, item, true),
-      customerCart
-    );
-  }, [customerCart, currentDraftItems, justAddedToCart]);
+    const rawItems =
+      justAddedToCart && customerCart.length > 0
+        ? customerCart
+        : customerCart.length === 0
+        ? currentDraftItems
+        : currentDraftItems.reduce((acc, item) => mergeCartItems(acc, item, true), customerCart);
+
+    const totalUnits = rawItems.reduce((sum, it) => sum + it.qty, 0);
+    const applyVolume = wholesaleEnabled && totalUnits >= wholesaleMin;
+    return rawItems.map((it) => ({
+      ...it,
+      unitPrice: applyVolume ? wholesalePriceForItem(it) : regularPriceForItem(it)
+    }));
+  }, [
+    customerCart,
+    currentDraftItems,
+    justAddedToCart,
+    wholesaleEnabled,
+    wholesaleMin,
+    baseCustomPrice,
+    basePlainPrice,
+    wholesaleCustomPrice,
+    wholesalePlainPrice
+  ]);
 
   const effectiveTotalQty = effectiveOrderItems.reduce((sum, it) => sum + it.qty, 0);
+  const effectiveRegularTotal = effectiveOrderItems.reduce(
+    (sum, it) => sum + it.qty * regularPriceForItem(it),
+    0
+  );
   const effectiveTotalPrice = effectiveOrderItems.reduce((sum, it) => sum + it.qty * it.unitPrice, 0);
-
-  const cartTotalQty = customerCart.reduce((sum, it) => sum + it.qty, 0);
+  const effectiveVolumeSavings = Math.max(0, effectiveRegularTotal - effectiveTotalPrice);
+  const cartUnitsLeftForWholesale = wholesaleEnabled
+    ? Math.max(0, wholesaleMin - effectiveTotalQty)
+    : 0;
+  const cartDisplayTotal = useMemo(() => {
+    const applyCartVol = wholesaleEnabled && cartTotalQty >= wholesaleMin;
+    return customerCart.reduce(
+      (sum, it) => sum + it.qty * (applyCartVol ? wholesalePriceForItem(it) : regularPriceForItem(it)),
+      0
+    );
+  }, [
+    customerCart,
+    cartTotalQty,
+    wholesaleEnabled,
+    wholesaleMin,
+    baseCustomPrice,
+    basePlainPrice,
+    wholesaleCustomPrice,
+    wholesalePlainPrice
+  ]);
 
   const activeDesignObj = useMemo(
     () => clientDesigns.find((d) => d.id === activeCatalogDesignId) || null,
@@ -1769,7 +1851,11 @@ export function CustomerCatalogView({
 
     const campaignLine =
       clientCampaign && clientCampaign !== 'all' ? `\n✨ *Colección / Campaña:* ${clientCampaign}` : '';
-    const orderText = `¡Hola ${payload.storeName}! 👋 Quiero hacer este pedido desde la Tienda 3D:\n${clientHeader}${campaignLine}${itemsDetailsText}\n\n🖼️ *Ver pedido con foto de diseño en 1 clic (Taller):*\n${importUrl}`;
+    const volumeSavingsLine =
+      effectiveVolumeSavings > 0
+        ? `\n🎉 *Descuento por volumen (${finalUnits} prendas):* Ahorro de ${money(effectiveVolumeSavings)}`
+        : '';
+    const orderText = `¡Hola ${payload.storeName}! 👋 Quiero hacer este pedido desde la Tienda 3D:\n${clientHeader}${campaignLine}${itemsDetailsText}${volumeSavingsLine}\n\n🖼️ *Ver pedido con foto de diseño en 1 clic (Taller):*\n${importUrl}`;
 
     const targetHref = payload.storePhone
       ? whatsappUrl(payload.storePhone, orderText)
@@ -1898,6 +1984,25 @@ export function CustomerCatalogView({
         {/* ================= VISTA 1: CATÁLOGO ESTILO SHOPIFY ================= */}
         {storeView === 'shop' && (
           <div className="space-y-4">
+            {/* Banner de Promo por Cantidad / Mayoreo */}
+            {wholesaleEnabled && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-600 to-teal-700 px-4 py-2.5 text-white shadow-sm">
+                <div className="flex items-center gap-2 text-xs font-extrabold sm:text-sm">
+                  <span className="rounded-full bg-white/20 px-2 py-0.5 text-[11px]">🔥 PROMO</span>
+                  <span>
+                    ¡Lleva {wholesaleMin}+ camisas y paga solo{' '}
+                    <span className="underline decoration-emerald-200 underline-offset-2">
+                      {money(wholesaleCustomPrice)} c/u
+                    </span>
+                    !
+                  </span>
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-100">
+                  Antes <span className="line-through">{money(baseCustomPrice)}</span> · Se aplica automático
+                </span>
+              </div>
+            )}
+
             {/* Buscador + Colecciones */}
             <div className="space-y-2.5 rounded-3xl border border-slate-200/80 bg-white p-3.5 shadow-sm">
               <div className="relative">
@@ -1958,7 +2063,11 @@ export function CustomerCatalogView({
                   ✨ ¿Tienes tu propia imagen, foto o logo?
                 </div>
                 <div className="text-xs text-white/80">
-                  Toca aquí para subir tu imagen y verla en tu camisa — {money(payload.priceCustom || 35000)}
+                  Toca aquí para subir tu imagen y verla en tu camisa —{' '}
+                  {hasOffer && (
+                    <span className="mr-1 text-white/60 line-through">{money(compareAtPrice)}</span>
+                  )}
+                  <strong className="text-white">{money(baseCustomPrice)}</strong>
                 </div>
               </div>
               <span className="shrink-0 rounded-full bg-white px-3.5 py-2 text-xs font-extrabold text-slate-900 shadow">
@@ -2029,6 +2138,11 @@ export function CustomerCatalogView({
                             🔥 Top
                           </span>
                         )}
+                        {hasOffer && (
+                          <span className="absolute right-2.5 top-2.5 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white shadow">
+                            -{offerPercent}%
+                          </span>
+                        )}
                         <span className="absolute bottom-2 right-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
                           {d.placement === 'back' ? 'Espalda' : 'Frente'}
                         </span>
@@ -2056,9 +2170,25 @@ export function CustomerCatalogView({
                           <h3 className="line-clamp-2 text-xs font-extrabold leading-snug text-slate-900 sm:text-sm">
                             {d.name}
                           </h3>
-                          <p className="mt-1 text-sm font-black text-slate-900 sm:text-base">
-                            {money(payload.priceCustom || 35000)}
-                          </p>
+                          <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
+                            <span
+                              className={`text-sm font-black sm:text-base ${
+                                hasOffer ? 'text-rose-600' : 'text-slate-900'
+                              }`}
+                            >
+                              {money(baseCustomPrice)}
+                            </span>
+                            {hasOffer && (
+                              <span className="text-[11px] font-semibold text-slate-400 line-through">
+                                {money(compareAtPrice)}
+                              </span>
+                            )}
+                          </div>
+                          {wholesaleEnabled && (
+                            <p className="mt-0.5 text-[10px] font-bold text-emerald-700">
+                              {wholesaleMin}+ x {money(wholesaleCustomPrice)} c/u
+                            </p>
+                          )}
                         </div>
 
                         <div className="mt-2.5">
@@ -2105,8 +2235,13 @@ export function CustomerCatalogView({
                         Camisa Lisa ({payload.brandName})
                       </h3>
                       <p className="mt-1 text-sm font-black text-slate-900 sm:text-base">
-                        {money(payload.priceNormal || 30000)}
+                        {money(basePlainPrice)}
                       </p>
+                      {wholesaleEnabled && wholesalePlainPrice < basePlainPrice && (
+                        <p className="mt-0.5 text-[10px] font-bold text-emerald-700">
+                          {wholesaleMin}+ x {money(wholesalePlainPrice)} c/u
+                        </p>
+                      )}
                     </div>
                     <div className="mt-2.5">
                       <span className="inline-flex w-full items-center justify-center rounded-full border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 transition group-hover:bg-slate-100">
@@ -2259,14 +2394,76 @@ export function CustomerCatalogView({
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="text-2xl font-black text-slate-900">
-                      {money(designUrl ? (payload.priceCustom || 35000) : (payload.priceNormal || 30000))}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <span
+                      className={`text-2xl font-black ${
+                        isWholesaleProjected
+                          ? 'text-emerald-700'
+                          : designUrl && hasOffer
+                          ? 'text-rose-600'
+                          : 'text-slate-900'
+                      }`}
+                    >
+                      {money(unitPrice)}
                     </span>
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                      ✓ Calidad Premium
-                    </span>
+                    {isWholesaleProjected ? (
+                      <>
+                        <span className="text-sm font-semibold text-slate-400 line-through">
+                          {money(designUrl && hasOffer ? compareAtPrice : regularUnitPrice)}
+                        </span>
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
+                          🎉 Mayoreo activo
+                        </span>
+                      </>
+                    ) : designUrl && hasOffer ? (
+                      <>
+                        <span className="text-sm font-semibold text-slate-400 line-through">
+                          {money(compareAtPrice)}
+                        </span>
+                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-black text-rose-700">
+                          🔥 OFERTA -{offerPercent}%
+                        </span>
+                      </>
+                    ) : (
+                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                        ✓ Calidad Premium
+                      </span>
+                    )}
                   </div>
+
+                  {wholesaleEnabled && (
+                    <div
+                      className={`mt-2.5 rounded-2xl border px-3 py-2 text-xs font-bold ${
+                        isWholesaleProjected
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                      }`}
+                    >
+                      {isWholesaleProjected ? (
+                        <>
+                          🎉 ¡Precio por cantidad activado! Pagas solo{' '}
+                          <strong>{money(unitPrice)} c/u</strong>
+                          {regularUnitPrice > unitPrice && (
+                            <> (ahorras {money(regularUnitPrice - unitPrice)} por camisa)</>
+                          )}
+                          .
+                        </>
+                      ) : (
+                        <>
+                          📉 ¡Compra más y baja el precio! Agrega{' '}
+                          <strong>
+                            {unitsLeftForWholesale}{' '}
+                            {unitsLeftForWholesale === 1 ? 'camisa más' : 'camisas más'}
+                          </strong>{' '}
+                          (mín. {wholesaleMin}) para pagar solo{' '}
+                          <strong>
+                            {money(designUrl ? wholesaleCustomPrice : wholesalePlainPrice)} c/u
+                          </strong>
+                          .
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* 1. Selector de Color */}
@@ -2433,6 +2630,11 @@ export function CustomerCatalogView({
                         ? `Agregar al carrito — ${money(total)}`
                         : 'Elige una talla arriba'}
                     </span>
+                    {draftVolumeSavings > 0 && (
+                      <span className="rounded-full bg-emerald-400 px-2 py-0.5 text-[11px] font-black text-slate-950">
+                        -{money(draftVolumeSavings)}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -2493,9 +2695,39 @@ export function CustomerCatalogView({
                     </button>
                   </div>
 
+                  {wholesaleEnabled && effectiveVolumeSavings > 0 && (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-800">
+                      🎉 ¡Descuento por volumen aplicado! ({effectiveTotalQty} prendas · Te ahorras{' '}
+                      <strong>{money(effectiveVolumeSavings)}</strong>)
+                    </div>
+                  )}
+
+                  {wholesaleEnabled && cartUnitsLeftForWholesale > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-bold text-indigo-800">
+                      <span>
+                        📉 Te{' '}
+                        <strong>
+                          {cartUnitsLeftForWholesale === 1
+                            ? 'falta 1 camisa'
+                            : `faltan ${cartUnitsLeftForWholesale} camisas`}
+                        </strong>{' '}
+                        para bajar el precio a <strong>{money(wholesaleCustomPrice)} c/u</strong>.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openStoreView('shop')}
+                        className="rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-extrabold text-white shadow-sm hover:bg-indigo-700"
+                      >
+                        + Agregar
+                      </button>
+                    </div>
+                  )}
+
                   <ul className="divide-y divide-slate-100">
                     {effectiveOrderItems.map((it) => {
                       const isBack = it.placement === 'back';
+                      const regUnit = regularPriceForItem(it);
+                      const hasLineDiscount = it.unitPrice < regUnit;
                       return (
                         <li key={it.id} className="flex items-center gap-3 py-3">
                           <div
@@ -2519,6 +2751,14 @@ export function CustomerCatalogView({
                             <div className="truncate text-xs text-slate-500">
                               {it.colorName} · Talla <strong>{it.size}</strong>
                             </div>
+                            {hasLineDiscount && (
+                              <div className="mt-0.5 text-[10px] font-bold text-emerald-700">
+                                {money(it.unitPrice)} c/u{' '}
+                                <span className="font-normal text-slate-400 line-through">
+                                  {money(regUnit)}
+                                </span>
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-1.5">
@@ -2539,8 +2779,19 @@ export function CustomerCatalogView({
                                 +
                               </button>
                             </div>
-                            <div className="min-w-[68px] text-right text-xs font-black text-slate-900">
-                              {money(it.qty * it.unitPrice)}
+                            <div className="min-w-[68px] text-right">
+                              {hasLineDiscount && (
+                                <div className="text-[10px] font-semibold text-slate-400 line-through">
+                                  {money(it.qty * regUnit)}
+                                </div>
+                              )}
+                              <div
+                                className={`text-xs font-black ${
+                                  hasLineDiscount ? 'text-emerald-700' : 'text-slate-900'
+                                }`}
+                              >
+                                {money(it.qty * it.unitPrice)}
+                              </div>
                             </div>
                             <button
                               type="button"
@@ -2556,9 +2807,23 @@ export function CustomerCatalogView({
                     })}
                   </ul>
 
-                  <div className="flex items-center justify-between border-t border-slate-100 pt-3">
-                    <span className="text-sm font-bold text-slate-600">Total a pagar</span>
-                    <span className="text-xl font-black text-slate-900">{money(effectiveTotalPrice)}</span>
+                  <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                    {effectiveVolumeSavings > 0 && (
+                      <>
+                        <div className="flex items-center justify-between text-xs text-slate-500">
+                          <span>Subtotal normal</span>
+                          <span className="line-through">{money(effectiveRegularTotal)}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs font-bold text-emerald-700">
+                          <span>Ahorro por volumen ({effectiveTotalQty} prendas)</span>
+                          <span>−{money(effectiveVolumeSavings)}</span>
+                        </div>
+                      </>
+                    )}
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold text-slate-600">Total a pagar</span>
+                      <span className="text-xl font-black text-slate-900">{money(effectiveTotalPrice)}</span>
+                    </div>
                   </div>
                 </section>
 
@@ -2683,7 +2948,7 @@ export function CustomerCatalogView({
               className="flex min-h-[50px] w-full items-center justify-between rounded-full bg-slate-900 px-5 text-sm font-extrabold text-white shadow-lg transition hover:bg-slate-800 active:scale-[0.99]"
             >
               <span>🛒 Ver mi carrito ({cartTotalQty})</span>
-              <span>{money(customerCart.reduce((s, it) => s + it.qty * it.unitPrice, 0))} →</span>
+              <span>{money(cartDisplayTotal)} →</span>
             </button>
           </div>
         </div>

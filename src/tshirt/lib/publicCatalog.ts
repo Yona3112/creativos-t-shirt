@@ -166,8 +166,12 @@ export interface SharedCatalogPayload {
   sizes: string[];
   /** Precio camisa lisa (sin estampado) en centavos */
   priceNormal: number;
-  /** Precio camisa personalizada (con estampado A3) en centavos */
+  /** Precio camisa personalizada (con estampado / oferta actual) en centavos */
   priceCustom?: number;
+  /** Precio normal tachado ("Antes") en centavos para mostrar etiqueta OFERTA */
+  priceCompareAt?: number;
+  /** Activa descuento automático por volumen en la tienda pública */
+  enableWholesale?: boolean;
   priceWholesale: number;
   wholesaleMin: number;
   photoId: string | null;
@@ -358,8 +362,10 @@ export function buildPublicCatalog(state: AppState): SharedCatalogPayload {
     sizes,
     priceNormal: normalPrice(st, brand),
     priceCustom: st.priceCustom || 35000,
-    priceWholesale: normalPrice(st, brand),
-    wholesaleMin: 999999,
+    priceCompareAt: st.priceCompareAt || 0,
+    enableWholesale: Boolean(st.enableWholesale),
+    priceWholesale: st.priceWholesale || 30000,
+    wholesaleMin: Math.max(2, Number(st.wholesaleMin) || 3),
     photoId: null,
     placement: 'back',
     scale: 2.0,

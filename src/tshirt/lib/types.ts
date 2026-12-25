@@ -164,8 +164,12 @@ export interface Settings {
   sizes: string[];
   /** Precio camisa lisa / básica (L 300) */
   priceNormal: Cents;
-  /** Precio camisa personalizada con diseño estampado (L 350) */
+  /** Precio camisa personalizada con diseño estampado / precio de oferta actual (L 350) */
   priceCustom?: Cents;
+  /** Precio normal tachado ("Antes", ej. L 420) para mostrar oferta estilo Shopify (0 = sin tachado) */
+  priceCompareAt?: Cents;
+  /** Activa el descuento automático por volumen / mayoreo en la tienda del cliente */
+  enableWholesale?: boolean;
   priceWholesale: Cents;
   wholesaleMin: number;
   shipping: Cents;
