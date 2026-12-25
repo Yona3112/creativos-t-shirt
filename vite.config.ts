@@ -29,7 +29,7 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         cleanupOutdatedCaches: true,
-        globPatterns: ['**/*.{js,css,html,svg,png,webp,ico,webmanifest,glb}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,webp,ico,webmanifest,glb,wasm}'],
         globIgnores: ['mockups/**'],
         runtimeCaching: [
           {

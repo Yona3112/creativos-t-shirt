@@ -1,15 +1,27 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Sale, Expense } from '../types';
-import { Card, Button, Input, Badge, Modal } from '../components/UIComponents';
+import { Sale, Expense, CompanySettings } from '../types';
+import { Card, Button, Input, Badge } from '../components/UIComponents';
 import { db } from '../services/storageService';
+import { isCgsSarMirrorSale } from '../lib/unifiedMetrics';
+import { computeFiscalWithRust } from '../lib/rustCoreBridge';
 
 type TabType = 'ingresos' | 'gastos' | 'impuestos';
 
+interface SarHealthBanner {
+    isReady: boolean;
+    remainingFolios: number;
+    nextFolioPreview?: string | null;
+    warnings: string[];
+    engine: 'rust-wasm' | 'ts';
+}
+
 export const SARBooks: React.FC = () => {
     const [activeTab, setActiveTab] = useState<TabType>('ingresos');
-    const [sales, setSales] = useState<Sale[]>([]);
+    const [allSales, setAllSales] = useState<Sale[]>([]);
     const [expenses, setExpenses] = useState<Expense[]>([]);
+    const [settings, setSettings] = useState<CompanySettings | null>(null);
+    const [sarHealth, setSarHealth] = useState<SarHealthBanner | null>(null);
     const [dateFrom, setDateFrom] = useState(() => {
         const d = new Date();
         d.setDate(1); // First day of month
@@ -19,12 +31,51 @@ export const SARBooks: React.FC = () => {
 
     useEffect(() => {
         const load = async () => {
-            const s = await db.getSales();
-            const e = await db.getExpenses();
-            setSales(s.filter(sale => sale.status === 'active' && sale.documentType === 'FACTURA'));
+            const [s, e, st] = await Promise.all([db.getSales(), db.getExpenses(), db.getSettings()]);
+            setAllSales(s);
             setExpenses(e);
+            setSettings(st);
+
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const sarConfig = {
+                cai: st.cai || '',
+                billingRangeStart: st.billingRangeStart || '',
+                billingRangeEnd: st.billingRangeEnd || '',
+                billingDeadline: st.billingDeadline || '',
+                currentInvoiceNumber: Number(st.currentInvoiceNumber) || 1
+            };
+
+            const wasmRes = await computeFiscalWithRust({
+                documentKind: 'FACTURA_SAR',
+                lines: [],
+                sarConfig,
+                todayIso
+            }).catch(() => null);
+
+            if (wasmRes?.sarStatus) {
+                setSarHealth({
+                    isReady: wasmRes.sarStatus.isReady,
+                    remainingFolios: wasmRes.sarStatus.remainingFolios,
+                    nextFolioPreview: wasmRes.sarStatus.nextFolioPreview,
+                    warnings: wasmRes.sarStatus.warnings || [],
+                    engine: 'rust-wasm'
+                });
+            } else {
+                const placeholder = !st.cai || st.cai.trim().length < 12 || /^[0-]+$/.test(st.cai.trim());
+                const expired = !st.billingDeadline || todayIso > st.billingDeadline;
+                const warnings: string[] = [];
+                if (placeholder) warnings.push('CAI no configurado o de prueba.');
+                if (expired) warnings.push(`Fecha límite SAR vencida o vacía (${st.billingDeadline || 'N/D'}).`);
+                setSarHealth({
+                    isReady: !placeholder && !expired,
+                    remainingFolios: 0,
+                    nextFolioPreview: null,
+                    warnings,
+                    engine: 'ts'
+                });
+            }
         };
-        load();
+        void load();
     }, []);
 
     // Helper para fechas locales (evita fallos de zona horaria)
@@ -35,13 +86,24 @@ export const SARBooks: React.FC = () => {
         return new Date(date.getTime() - offset).toISOString().split('T')[0];
     };
 
-    // Filter by date range
+    // Facturas fiscales SAR (incluyendo ANULADAS para que no existan saltos de correlativo ante auditoría SAR)
     const filteredSales = useMemo(() => {
-        return sales.filter(s => {
+        return allSales
+            .filter(s => {
+                if (s.documentType !== 'FACTURA') return false;
+                const saleDate = getLocalDate(s.date);
+                return saleDate >= dateFrom && saleDate <= dateTo;
+            })
+            .sort((a, b) => a.date.localeCompare(b.date));
+    }, [allSales, dateFrom, dateTo]);
+
+    const excludedNonFiscalCount = useMemo(() => {
+        return allSales.filter(s => {
+            if (s.documentType === 'FACTURA' || s.status === 'cancelled') return false;
             const saleDate = getLocalDate(s.date);
             return saleDate >= dateFrom && saleDate <= dateTo;
-        }).sort((a, b) => a.date.localeCompare(b.date));
-    }, [sales, dateFrom, dateTo]);
+        }).length;
+    }, [allSales, dateFrom, dateTo]);
 
     const filteredExpenses = useMemo(() => {
         return expenses.filter(e => {
@@ -49,16 +111,20 @@ export const SARBooks: React.FC = () => {
         }).sort((a, b) => a.date.localeCompare(b.date));
     }, [expenses, dateFrom, dateTo]);
 
-    // Calculate totals
+    // Calculate totals (solo facturas activas suman montos; las ANULADAS conservan folio en L 0.00)
     const totals = useMemo(() => {
-        const totalVentas = filteredSales.reduce((acc, s) => acc + (s.total || 0), 0);
-        const totalISV = filteredSales.reduce((acc, s) => acc + (s.taxAmount || 0), 0);
+        const activeFiscal = filteredSales.filter(s => s.status === 'active');
+        const cancelledFiscalCount = filteredSales.length - activeFiscal.length;
+        const totalVentas = activeFiscal.reduce((acc, s) => acc + (s.total || 0), 0);
+        const totalISV = activeFiscal.reduce((acc, s) => acc + (s.taxAmount || 0), 0);
         const totalGastos = filteredExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
 
         const ventasNetas = Number((totalVentas - totalISV).toFixed(2));
         const utilidadBruta = Number((ventasNetas - totalGastos).toFixed(2));
 
         return {
+            activeCount: activeFiscal.length,
+            cancelledFiscalCount,
             totalVentas: Number(totalVentas.toFixed(2)),
             totalISV: Number(totalISV.toFixed(2)),
             totalGastos: Number(totalGastos.toFixed(2)),
@@ -68,33 +134,37 @@ export const SARBooks: React.FC = () => {
     }, [filteredSales, filteredExpenses]);
 
     const exportToCSV = async (type: 'ingresos' | 'gastos') => {
-        const settings = await db.getSettings();
+        const sCfg = settings || (await db.getSettings());
         let csv = '';
         let filename = '';
 
         // Add company header for SAR compliance
-        csv += `"EMPRESA:","${settings.name || 'Mi Empresa'}"\n`;
-        csv += `"RTN:","${settings.rtn || ''}"\n`;
-        csv += `"DIRECCIÓN:","${settings.address || ''}"\n`;
+        csv += `"EMPRESA:","${sCfg.name || 'Mi Empresa'}"\n`;
+        csv += `"RTN:","${sCfg.rtn || ''}"\n`;
+        csv += `"DIRECCIÓN:","${sCfg.address || ''}"\n`;
         csv += `"PERÍODO:","${dateFrom} al ${dateTo}"\n`;
         csv += `"GENERADO:","${new Date().toLocaleString()}"\n`;
         csv += '\n';
 
         if (type === 'ingresos') {
             csv += '"LIBRO DIARIO DE INGRESOS - FORMATO SAR"\n\n';
-            csv += '"Fecha","N° Factura","CAI","Cliente","Subtotal (sin ISV)","ISV 15%","Total"\n';
+            csv += '"Fecha","N° Factura","Estado","Origen","CAI","Cliente","Subtotal (sin ISV)","ISV 15%","Total"\n';
 
             filteredSales.forEach(s => {
-                const subtotal = s.subtotal || (s.total / 1.15);
-                const isv = s.taxAmount || (s.total - subtotal);
-                csv += `"${getLocalDate(s.date)}","${s.folio || s.invoiceNumber || s.id.slice(-8)}","${s.cai || settings.cai || ''}","${s.customerName || 'Consumidor Final'}","${subtotal.toFixed(2)}","${isv.toFixed(2)}","${(s.total || 0).toFixed(2)}"\n`;
+                const isCancelled = s.status === 'cancelled';
+                const subtotal = isCancelled ? 0 : (s.subtotal || (s.total / 1.15));
+                const isv = isCancelled ? 0 : (s.taxAmount || (s.total - subtotal));
+                const totalVal = isCancelled ? 0 : (s.total || 0);
+                const origin = isCgsSarMirrorSale(s) ? 'Camisas 3D' : 'Gift POS';
+                csv += `"${getLocalDate(s.date)}","${s.folio || s.invoiceNumber || s.id.slice(-8)}","${isCancelled ? 'ANULADA' : 'VIGENTE'}","${origin}","${s.cai || sCfg.cai || ''}","${isCancelled ? 'ANULADA' : (s.customerName || 'Consumidor Final')}","${subtotal.toFixed(2)}","${isv.toFixed(2)}","${totalVal.toFixed(2)}"\n`;
             });
 
             // Add totals row
             csv += '\n';
-            csv += `"","","","TOTALES:","${totals.ventasNetas.toFixed(2)}","${totals.totalISV.toFixed(2)}","${totals.totalVentas.toFixed(2)}"\n`;
+            csv += `"","","","","","TOTALES VIGENTES:","${totals.ventasNetas.toFixed(2)}","${totals.totalISV.toFixed(2)}","${totals.totalVentas.toFixed(2)}"\n`;
             csv += '\n';
-            csv += `"Total Transacciones:","${filteredSales.length}"\n`;
+            csv += `"Facturas Vigentes:","${totals.activeCount}"\n`;
+            csv += `"Facturas Anuladas:","${totals.cancelledFiscalCount}"\n`;
 
             filename = `Libro_Ingresos_SAR_${dateFrom}_${dateTo}.csv`;
         } else {
@@ -129,13 +199,40 @@ export const SARBooks: React.FC = () => {
                         <i className="fas fa-book text-primary"></i>
                         Libros Contables SAR
                     </h1>
-                    <p className="text-sm text-gray-500">Registros de ingresos, gastos e impuestos para la SAR</p>
+                    <p className="text-sm text-gray-500">Registros fiscales SAR Honduras (Gift POS + Camisas 3D), correlativos anulados e ISV 15%</p>
                 </div>
                 <div className="flex gap-2 items-end">
                     <Input label="Desde" type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="w-40" />
                     <Input label="Hasta" type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="w-40" />
                 </div>
             </div>
+
+            {sarHealth && (
+                <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${sarHealth.isReady ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
+                    <div>
+                        <div className="flex items-center gap-2 font-extrabold text-sm">
+                            <span>{sarHealth.isReady ? '✅ CAI SAR Honduras Activo' : '⚠️ CAI SAR Pendiente o Vencido'}</span>
+                            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-white/80 border">
+                                {sarHealth.engine === 'rust-wasm' ? '🦀 Rust WASM' : 'TS'}
+                            </span>
+                        </div>
+                        {sarHealth.isReady ? (
+                            <p className="text-xs mt-1">
+                                Próximo folio: <strong className="font-mono">{sarHealth.nextFolioPreview || '—'}</strong> · Folios disponibles: <strong>{sarHealth.remainingFolios}</strong>
+                            </p>
+                        ) : (
+                            <p className="text-xs mt-1">
+                                {sarHealth.warnings.join(' · ')} (Mientras tanto puedes seguir emitiendo <strong>Recibos Sin Serie Fiscal</strong>.)
+                            </p>
+                        )}
+                    </div>
+                    {excludedNonFiscalCount > 0 && (
+                        <div className="text-xs font-semibold bg-white/80 px-3 py-1.5 rounded-xl border shrink-0">
+                            🧾 {excludedNonFiscalCount} recibo(s) sin serie excluidos del libro fiscal
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* Tabs */}
             <div className="flex bg-white p-1 rounded-xl border shadow-sm">
@@ -159,8 +256,10 @@ export const SARBooks: React.FC = () => {
                 <Card noPadding>
                     <div className="p-4 border-b flex justify-between items-center bg-green-50">
                         <div>
-                            <h2 className="font-bold text-green-800">Libro Diario de Ingresos</h2>
-                            <p className="text-xs text-green-600">Registro de ventas con desglose de ISV 15%</p>
+                            <h2 className="font-bold text-green-800">Libro Diario de Ingresos (Facturas SAR)</h2>
+                            <p className="text-xs text-green-600">
+                                {totals.activeCount} vigentes{totals.cancelledFiscalCount > 0 ? ` · ${totals.cancelledFiscalCount} anuladas (correlativo preservado)` : ''} · desglose ISV 15%
+                            </p>
                         </div>
                         <Button onClick={() => exportToCSV('ingresos')} variant="secondary" icon="download">Exportar CSV</Button>
                     </div>
@@ -169,7 +268,8 @@ export const SARBooks: React.FC = () => {
                             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
                                 <tr>
                                     <th className="p-3 text-left">Fecha</th>
-                                    <th className="p-3 text-left">N° Factura</th>
+                                    <th className="p-3 text-left">N° Factura SAR</th>
+                                    <th className="p-3 text-left">Origen</th>
                                     <th className="p-3 text-left">Cliente</th>
                                     <th className="p-3 text-right">Subtotal</th>
                                     <th className="p-3 text-right">ISV 15%</th>
@@ -177,20 +277,30 @@ export const SARBooks: React.FC = () => {
                                 </tr>
                             </thead>
                             <tbody className="divide-y">
-                                {filteredSales.map(s => (
-                                    <tr key={s.id} className="hover:bg-gray-50">
-                                        <td className="p-3 font-mono text-xs">{getLocalDate(s.date)}</td>
-                                        <td className="p-3 font-bold">{s.invoiceNumber || s.id.slice(-6)}</td>
-                                        <td className="p-3">{s.customerName || 'Consumidor Final'}</td>
-                                        <td className="p-3 text-right">L {(s.subtotal || 0).toFixed(2)}</td>
-                                        <td className="p-3 text-right text-blue-600">L {(s.taxAmount || 0).toFixed(2)}</td>
-                                        <td className="p-3 text-right font-bold">L {(s.total || 0).toFixed(2)}</td>
-                                    </tr>
-                                ))}
+                                {filteredSales.map(s => {
+                                    const isCancelled = s.status === 'cancelled';
+                                    const fromShirts = isCgsSarMirrorSale(s);
+                                    return (
+                                        <tr key={s.id} className={isCancelled ? 'bg-red-50/50 text-gray-400 line-through' : 'hover:bg-gray-50'}>
+                                            <td className="p-3 font-mono text-xs">{getLocalDate(s.date)}</td>
+                                            <td className="p-3 font-mono font-bold text-xs">
+                                                {s.folio || s.invoiceNumber || s.id.slice(-6)}
+                                                {isCancelled && <Badge variant="danger" className="ml-2 no-underline inline-block">ANULADA</Badge>}
+                                            </td>
+                                            <td className="p-3 text-xs font-semibold">
+                                                {fromShirts ? '👕 Camisas 3D' : '🎁 Gift POS'}
+                                            </td>
+                                            <td className="p-3">{isCancelled ? 'ANULADA' : (s.customerName || 'Consumidor Final')}</td>
+                                            <td className="p-3 text-right">L {(isCancelled ? 0 : (s.subtotal || 0)).toFixed(2)}</td>
+                                            <td className="p-3 text-right text-blue-600">L {(isCancelled ? 0 : (s.taxAmount || 0)).toFixed(2)}</td>
+                                            <td className="p-3 text-right font-bold">L {(isCancelled ? 0 : (s.total || 0)).toFixed(2)}</td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                             <tfoot className="bg-green-100 font-bold">
                                 <tr>
-                                    <td colSpan={3} className="p-3">TOTALES</td>
+                                    <td colSpan={4} className="p-3">TOTALES VIGENTES</td>
                                     <td className="p-3 text-right">L {totals.ventasNetas.toFixed(2)}</td>
                                     <td className="p-3 text-right text-blue-600">L {totals.totalISV.toFixed(2)}</td>
                                     <td className="p-3 text-right">L {totals.totalVentas.toFixed(2)}</td>

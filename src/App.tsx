@@ -6,7 +6,7 @@ import { FirebasePosService } from './services/firebasePosService';
 import { db } from './services/storageService';
 import { subscribeToRealtime, unsubscribeFromRealtime, onRealtimeChange } from './services/realtimeService';
 import { Toasts } from './tshirt/components/ui';
-import { readSharedCatalogHash } from './tshirt/pages/Catalog3D';
+import { readSharedCatalogHash } from './tshirt/lib/sharedCatalogHash';
 import type { Branch, Category, CompanySettings, Consumable, CreditAccount, Customer, Expense, Product, Quote, Sale, User } from './types';
 
 const CustomerCatalogView = lazy(() =>

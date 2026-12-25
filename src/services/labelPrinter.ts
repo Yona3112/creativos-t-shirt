@@ -423,6 +423,11 @@ export async function dispatchUnifiedLabels(
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         const mcpTok = (() => {
           try {
+            const rawCfg = localStorage.getItem('cgs_mcp_config_v1');
+            if (rawCfg) {
+              const parsed = JSON.parse(rawCfg);
+              if (parsed?.token) return String(parsed.token);
+            }
             return localStorage.getItem('cgs_mcp_token') || '';
           } catch {
             return '';

@@ -159,18 +159,20 @@ export const CashCut: React.FC = () => {
     const difStr = cut.difference === 0 ? 'Exacto ✅' : cut.difference > 0 ? `Sobrante (+L ${cut.difference.toFixed(2)}) 🔵` : `Faltante (L ${cut.difference.toFixed(2)}) 🔴`;
 
     const message = `
-*Corte de Caja Creado* 🔒
+*Corte de Caja Única Creado* 🔒
 ${dateFormatted}
 -----------------------------
 *Ventas Totales:* L ${cut.totalSales.toFixed(2)}
+• 🎁 Gift POS: L ${posTotals.total.toFixed(2)}
+• 👕 Camisas 3D: L ${shirtPeriod.periodTotalCollected.toFixed(2)} (${shirtPeriod.periodOrdersCount} mov.)
 *Fondo de Caja:* L ${(cut.openingCash || 0).toFixed(2)}
-*Gastos / Reembolsos:* L ${(cut.cashExpenses! + cut.cashRefunds!).toFixed(2)}
+*Gastos / Reembolsos:* L ${((cut.cashExpenses || 0) + (cut.cashRefunds || 0)).toFixed(2)}
 
 *Efectivo Sistema:* L ${cut.cashExpected.toFixed(2)}
 *Efectivo Contado:* L ${cut.cashCounted.toFixed(2)}
 *Diferencia:* ${difStr}
 -----------------------------
-_Cierre automático de sistema POS_
+_Cierre automático de sistema unificado POS_
 `.trim();
 
     const link = `https://wa.me/${destPhone}?text=${encodeURIComponent(message)}`;
@@ -308,18 +310,23 @@ _Cierre automático de sistema POS_
         <div class="hr"></div>
 
         <div class="section">
-          <div class="section-title">📊 RESUMEN DE VENTAS</div>
-          <div class="row"><span>Total Ventas:</span><span class="bold">L ${cut.totalSales.toFixed(2)}</span></div>
+          <div class="section-title">📊 CAJA ÚNICA — RESUMEN</div>
+          <div class="row"><span>Total Ventas / Cobros:</span><span class="bold">L ${cut.totalSales.toFixed(2)}</span></div>
+          ${cut.id === todayCutData?.id || Math.abs(cut.totalSales - totals.total) < 0.05 ? `
+          <div class="row"><span>  • Gift POS:</span><span>L ${posTotals.total.toFixed(2)}</span></div>
+          <div class="row"><span>  • Camisas 3D (${shirtPeriod.periodOrdersCount}):</span><span>L ${shirtPeriod.periodTotalCollected.toFixed(2)}</span></div>
+          ` : ''}
+          ${cut.openingCash ? `<div class="row"><span>Fondo Inicial:</span><span>L ${cut.openingCash.toFixed(2)}</span></div>` : ''}
         </div>
 
         <div class="section">
           <div class="section-title">💳 DESGLOSE POR MÉTODO</div>
-          <div class="row"><span>💵 Efectivo:</span><span>L ${cut.cashExpected.toFixed(2)}</span></div>
+          <div class="row"><span>💵 Efectivo Neto Caja:</span><span>L ${cut.cashExpected.toFixed(2)}</span></div>
           ${cut.cardTotal ? `<div class="row"><span>💳 Tarjetas:</span><span>L ${cut.cardTotal.toFixed(2)}</span></div>` : ''}
           ${cut.transferTotal ? `<div class="row"><span>📲 Transferencias:</span><span>L ${cut.transferTotal.toFixed(2)}</span></div>` : ''}
           ${cut.creditTotal ? `<div class="row"><span>📋 Créditos (CxC):</span><span>L ${cut.creditTotal.toFixed(2)}</span></div>` : ''}
           ${cut.creditPayments ? `<div class="row"><span>💰 Abonos Créditos:</span><span>L ${cut.creditPayments.toFixed(2)}</span></div>` : ''}
-          ${cut.orderPayments ? `<div class="row"><span>📦 Pagos Pedidos:</span><span>L ${cut.orderPayments.toFixed(2)}</span></div>` : ''}
+          ${cut.orderPayments ? `<div class="row"><span>📦 Pagos Pedidos / 3D:</span><span>L ${cut.orderPayments.toFixed(2)}</span></div>` : ''}
           ${cut.cashExpenses ? `<div class="row" style="color: #c00;"><span>📤 Gastos Efectivo:</span><span>-L ${cut.cashExpenses.toFixed(2)}</span></div>` : ''}
           ${cut.cashRefunds ? `<div class="row" style="color: #c00;"><span>↩️ Reembolsos:</span><span>-L ${cut.cashRefunds.toFixed(2)}</span></div>` : ''}
         </div>

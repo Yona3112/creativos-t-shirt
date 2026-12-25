@@ -187,6 +187,38 @@ export function ThermalAndMcpPanels({
           </div>
         </div>
 
+        {printerCfg.connection === 'network' && (
+          <div className="grid grid-cols-1 gap-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/50 p-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold text-indigo-900">🦀 URL Puente Térmico Rust / Red Local</label>
+              <input
+                className="input font-mono text-xs"
+                placeholder="http://127.0.0.1:8787/api/v1/labels/print"
+                value={printerCfg.networkUrl || 'http://127.0.0.1:8787/api/v1/labels/print'}
+                onChange={(e) => updatePrinter({ networkUrl: e.target.value })}
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={async () => {
+                  const base = (printerCfg.networkUrl || 'http://127.0.0.1:8787').replace(/\/api\/v1\/labels\/print\/?$/, '').replace(/\/+$/, '');
+                  try {
+                    const r = await fetch(`${base}/health`);
+                    const j = await r.json();
+                    toast(`✅ Rust Bridge conectado (${j.service || 'ok'} · ${j.projectId || 'local'})`, 'ok');
+                  } catch {
+                    toast('No se detectó creativos-server en esa URL. Ejecútalo en tu PC primero.', 'error');
+                  }
+                }}
+                className="w-full rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                ⚡ Probar Puente Rust
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50 p-3">
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
             <input type="checkbox" checked={printerCfg.autoPrintOnBoxful} onChange={(e) => updatePrinter({ autoPrintOnBoxful: e.target.checked })} />
@@ -203,16 +235,16 @@ export function ThermalAndMcpPanels({
             </button>
           </div>
         </div>
-        {!hwSupport.webusb && <p className="text-[11px] text-slate-500">Para WebUSB directo usa Chrome o Edge; el modo Driver del Sistema funciona en cualquier navegador.</p>}
+        {!hwSupport.webusb && <p className="text-[11px] text-slate-500">Para WebUSB directo usa Chrome o Edge; el modo Driver del Sistema o Puente Rust funcionan en cualquier navegador.</p>}
       </section>
 
       <section className="space-y-3 rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-900">🤖 Conexión MCP 2.1 para Agentes IA (Token Bearer Unificado)</h2>
+            <h2 className="text-base font-bold tracking-tight text-slate-900">🤖 Conexión MCP 2.1 para Agentes IA (Rust / Node · Bearer)</h2>
             <p className="text-xs text-slate-500">Conecta agentes al inventario unificado (Camisas 3D + Otros Productos POS + Guías 4×6&quot;)</p>
           </div>
-          <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">MCP 2.1 · Auth Bearer</span>
+          <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">MCP 2.1 · Rust &amp; Node</span>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -238,8 +270,11 @@ export function ThermalAndMcpPanels({
           <button type="button" onClick={async () => { await copyClipboardSafe(mcpJsonSnippet); toast('📋 JSON MCP copiado', 'ok'); }} className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800">
             📋 Copiar JSON para Agente
           </button>
-          <button type="button" onClick={async () => { await copyClipboardSafe(mcpCmdSnippet); toast('💻 Comando MCP copiado', 'ok'); }} className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800">
-            💻 Copiar Comando Servidor HTTP
+          <button type="button" onClick={async () => { await copyClipboardSafe(`CREATIVOS_MCP_TOKEN="${mcpCfg.token}" ./creativos-server`); toast('🦀 Comando Rust copiado', 'ok'); }} className="rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-orange-900">
+            🦀 Copiar Comando Rust (Recomendado)
+          </button>
+          <button type="button" onClick={async () => { await copyClipboardSafe(mcpCmdSnippet); toast('💻 Comando Node MCP copiado', 'ok'); }} className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800">
+            💻 Copiar Comando Node
           </button>
           <button type="button" onClick={() => { updateMcp({ token: generateBrowserMcpToken(), createdAt: Date.now() }); setShowToken(true); toast('🔄 Nuevo Token MCP generado', 'ok'); }} className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800">
             🔄 Regenerar Token

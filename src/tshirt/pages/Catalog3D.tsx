@@ -132,45 +132,7 @@ export {
   type SharedCatalogPayload
 };
 
-export function readWebOrderImportHash(): string | null {
-  const m = location.hash.match(/pedido=([A-Za-z0-9_-]+)/);
-  return m ? m[1] : null;
-}
-
-function buildDefaultLivePayload(): SharedCatalogPayload {
-  return buildPublicCatalog(getState());
-}
-
-function decodeCatalog(token: string): SharedCatalogPayload | null {
-  try {
-    const b64 = token.replace(/-/g, '+').replace(/_/g, '/');
-    const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-    const json = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
-    const parsed = JSON.parse(json) as SharedCatalogPayload;
-    if (Array.isArray(parsed.colors) && parsed.colors.length > 0) return parsed;
-  } catch {
-    /* enlace inválido */
-  }
-  return null;
-}
-
-export function readSharedCatalogHash(): SharedCatalogPayload | null {
-  const parsed = parseStorefrontHash(location.hash);
-  if (!parsed.isPublic) return null;
-  if (parsed.legacyToken) {
-    return decodeCatalog(parsed.legacyToken) || buildDefaultLivePayload();
-  }
-  const base = buildDefaultLivePayload();
-  if (parsed.campaign) {
-    base.activeCampaign =
-      resolveCampaignName(parsed.campaign, base.campaigns || DEFAULT_CAMPAIGNS) || parsed.campaign;
-    base.lockedCampaign = true;
-  } else {
-    base.activeCampaign = 'all';
-    base.lockedCampaign = false;
-  }
-  return base;
-}
+export { readSharedCatalogHash, readWebOrderImportHash } from '../lib/sharedCatalogHash';
 
 export default function Catalog3D() {
   const state = useAppState();
