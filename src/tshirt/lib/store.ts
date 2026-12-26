@@ -136,7 +136,7 @@ export function useReady(): boolean {
 
 export function useStock() {
   const s = useAppState();
-  return useMemo(() => computeStock(s), [s.movements]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => computeStock(s), [s.movements, s.snapshotBalances]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 export function useSyncStatus(): { status: SyncStatus; detail: string } {

@@ -7,6 +7,7 @@ import { db } from './services/storageService';
 import { subscribeToRealtime, unsubscribeFromRealtime, onRealtimeChange } from './services/realtimeService';
 import { Toasts } from './tshirt/components/ui';
 import { readSharedCatalogHash } from './tshirt/lib/sharedCatalogHash';
+import { firebaseEngine, initStore } from './tshirt/lib/store';
 import type { Branch, Category, CompanySettings, Consumable, CreditAccount, Customer, Expense, Product, Quote, Sale, User } from './types';
 
 const CustomerCatalogView = lazy(() =>
@@ -107,7 +108,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || publicStore) return;
+    if (!authReady || !user || publicStore) return;
+    void initStore();
     void loadLocalPosData();
     setIsSyncing(true);
     FirebasePosService.syncAll(true)
@@ -122,7 +124,7 @@ export default function App() {
       unsubs.forEach((fn) => fn());
       void unsubscribeFromRealtime();
     };
-  }, [user, publicStore, loadLocalPosData]);
+  }, [authReady, user, publicStore, loadLocalPosData]);
 
   const [navHistory, setNavHistory] = useState<Array<{ page: string; params: any }>>([]);
   const pageParamsRef = React.useRef<any>(pageParams);
@@ -184,8 +186,10 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    await firebaseEngine.stop();
     await FirebaseAuthService.logout();
     setUser(null);
+    setNavHistory([]);
     setActivePage('dashboard');
   };
 

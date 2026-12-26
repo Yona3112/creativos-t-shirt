@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { McpConnectionPanel, ThermalPrinterPanel } from '../../components/ThermalAndMcpPanels';
 import type { AppState } from '../lib/types';
-import { firebaseEngine, getState, replaceState, useAppState, useStock } from '../lib/store';
+import { firebaseEngine, getState, replaceState, useAppState, useStock, useSyncStatus } from '../lib/store';
 import { purgeGarbageData, updateSettings } from '../lib/actions';
 import { activeBrands, brandColors, skuOf, vkey } from '../lib/inventory';
 import { downloadText, toCSV } from '../lib/csv';
@@ -31,6 +31,8 @@ export type TShirtSettingsSection = 'store' | 'printer' | 'backup' | 'all';
 export default function SettingsPage({ section = 'all' }: { section?: TShirtSettingsSection }) {
   const state = useAppState();
   const { stock } = useStock();
+  const { status: syncStatus } = useSyncStatus();
+  const cloudLive = syncStatus === 'live' || syncStatus === 'syncing' || firebaseEngine.connected;
   const { settings } = state;
 
   const campaigns =
@@ -235,17 +237,17 @@ export default function SettingsPage({ section = 'all' }: { section?: TShirtSett
                 )}
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                    firebaseEngine.connected
+                    cloudLive
                       ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
                       : 'bg-slate-100 text-slate-600'
                   }`}
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      firebaseEngine.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                      cloudLive ? 'bg-emerald-500' : 'bg-slate-400'
                     }`}
                   />
-                  {firebaseEngine.connected ? 'Sincronizado' : 'Local'}
+                  {cloudLive ? 'Sincronizado' : 'Local'}
                 </span>
               </div>
             </div>
@@ -714,17 +716,17 @@ export default function SettingsPage({ section = 'all' }: { section?: TShirtSett
               </div>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                  firebaseEngine.connected
+                  cloudLive
                     ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    firebaseEngine.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                    cloudLive ? 'bg-emerald-500' : 'bg-slate-400'
                   }`}
                 />
-                {firebaseEngine.connected ? 'Firebase en vivo' : 'Modo local'}
+                {cloudLive ? 'Firebase en vivo' : 'Modo local'}
               </span>
             </div>
 
