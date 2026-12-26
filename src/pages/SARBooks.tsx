@@ -5,8 +5,17 @@ import { Card, Button, Input, Badge } from '../components/UIComponents';
 import { db } from '../services/storageService';
 import { isCgsSarMirrorSale } from '../lib/unifiedMetrics';
 import { computeFiscalWithRust } from '../lib/rustCoreBridge';
+import {
+    ACUERDO_739_2026_INFO,
+    ART_35B_GRAPHIC_LEGEND,
+    buildSarDfeCancellationJson,
+    buildSarDfeDocumentJson,
+    evaluateArt54ACompliance,
+    getSarDfeConfig
+} from '../lib/sarDfe';
+import { downloadTextBlob, openHtmlInPrintModal } from '../services/printerService';
 
-type TabType = 'ingresos' | 'gastos' | 'impuestos';
+type TabType = 'ingresos' | 'gastos' | 'impuestos' | 'dfe739';
 
 interface SarHealthBanner {
     isReady: boolean;
@@ -235,18 +244,21 @@ export const SARBooks: React.FC = () => {
             )}
 
             {/* Tabs */}
-            <div className="flex bg-white p-1 rounded-xl border shadow-sm">
+            <div className="grid grid-cols-2 sm:flex bg-white p-1 rounded-xl border shadow-sm gap-1">
                 {[
                     { id: 'ingresos', label: 'Libro de Ingresos', icon: 'arrow-up', color: 'text-green-600' },
                     { id: 'gastos', label: 'Libro de Gastos', icon: 'arrow-down', color: 'text-red-600' },
                     { id: 'impuestos', label: 'Resumen ISV', icon: 'percentage', color: 'text-blue-600' },
+                    { id: 'dfe739', label: 'Factura Electrónica (739-2026)', icon: 'bolt', color: 'text-indigo-600' },
                 ].map(tab => (
                     <button
                         key={tab.id}
+                        type="button"
                         onClick={() => setActiveTab(tab.id as TabType)}
-                        className={`flex-1 px-4 py-3 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all ${activeTab === tab.id ? 'bg-primary text-white' : 'text-gray-500 hover:bg-gray-50'}`}
+                        className={`flex-1 px-3 py-2.5 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${activeTab === tab.id ? 'bg-primary text-white shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}
                     >
-                        <i className={`fas fa-${tab.icon}`}></i> {tab.label}
+                        <i className={`fas fa-${tab.icon}`}></i>
+                        <span className="truncate">{tab.label}</span>
                     </button>
                 ))}
             </div>
@@ -411,6 +423,202 @@ export const SARBooks: React.FC = () => {
                     </Card>
                 </div>
             )}
+
+            {/* Factura Electrónica SAR — Acuerdo 739-2026 */}
+            {activeTab === 'dfe739' && (() => {
+                const dfeCfg = getSarDfeConfig();
+                const report = evaluateArt54ACompliance(settings, dfeCfg);
+                const sampleSale: Sale = filteredSales[0] || {
+                    id: 'sample-dfe-739',
+                    folio: sarHealth?.nextFolioPreview || settings?.billingRangeStart || '000-001-01-00000001',
+                    cai: settings?.cai || 'CAI-VIGENTE',
+                    date: new Date().toISOString(),
+                    items: [{
+                        id: 'sample-1',
+                        code: 'CGS-DTF-01',
+                        name: 'Camisa 3D Personalizada DTF',
+                        categoryId: 'camisas',
+                        price: 350,
+                        cost: 180,
+                        stock: 10,
+                        minStock: 2,
+                        isTaxable: true,
+                        quantity: 2
+                    }],
+                    subtotal: 608.7,
+                    taxAmount: 91.3,
+                    discount: 0,
+                    total: 700,
+                    paymentMethod: 'Transferencia',
+                    customerName: 'Consumidor Final',
+                    userId: 'admin',
+                    branchId: 'main-branch',
+                    status: 'active',
+                    documentType: 'FACTURA'
+                };
+                const safeCfg: CompanySettings = settings || ({
+                    name: 'Creativos Gift Shop',
+                    rtn: '',
+                    address: '',
+                    phone: '',
+                    email: '',
+                    cai: '',
+                    billingRangeStart: '000-001-01-00000001',
+                    billingRangeEnd: '000-001-01-00001000',
+                    billingDeadline: '',
+                    currentInvoiceNumber: 1,
+                    printerSize: '80mm',
+                    moneyPerPoint: 100,
+                    pointValue: 1,
+                    defaultCreditRate: 0,
+                    defaultCreditTerm: 1
+                } as CompanySettings);
+
+                return (
+                    <div className="space-y-4">
+                        <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-950 via-slate-900 to-indigo-900 p-5 text-white shadow-md">
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                                <div className="space-y-1">
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/30 px-3 py-1 text-[11px] font-extrabold text-indigo-200 ring-1 ring-indigo-400/40">
+                                        ⚡ {ACUERDO_739_2026_INFO.acuerdo} · {ACUERDO_739_2026_INFO.publicacionGaceta}
+                                    </span>
+                                    <h2 className="text-lg font-black tracking-tight">
+                                        Sistema Listo para Factura Electrónica (DFE / CAEE)
+                                    </h2>
+                                    <p className="max-w-2xl text-xs text-indigo-100/85">
+                                        La reforma entra en vigor el <strong>6 de enero de 2027</strong>. Hoy sigues facturando
+                                        normalmente con tu <strong>CAI vigente</strong> (Art. 61) hasta que el SAR publique el
+                                        calendario obligatorio (Art. 57) y los protocolos técnicos JSON (Art. 58).
+                                    </p>
+                                </div>
+                                <div className="rounded-2xl bg-white/10 px-4 py-3 text-right backdrop-blur-sm">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-200">
+                                        Preparación Sistema
+                                    </div>
+                                    <div className="text-2xl font-black text-emerald-300">
+                                        {report.systemReadyCount}/{report.systemTotalCount} ✓
+                                    </div>
+                                    <div className="text-[11px] text-indigo-200">
+                                        Global: {report.overallPercent}%
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="mt-4 flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const doc = buildSarDfeDocumentJson(sampleSale, safeCfg, { ...dfeCfg, mode: 'DFE_PRUEBAS' });
+                                        downloadTextBlob(
+                                            `DFE_Prueba_${doc.documento.numero}.json`,
+                                            JSON.stringify(doc, null, 2),
+                                            'application/json;charset=utf-8'
+                                        );
+                                    }}
+                                    className="rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-slate-900 shadow hover:bg-indigo-50"
+                                >
+                                    📄 Descargar JSON DFE (Prueba)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const ev = buildSarDfeCancellationJson(
+                                            sampleSale,
+                                            safeCfg,
+                                            { ...dfeCfg, mode: 'DFE_PRUEBAS' },
+                                            'Anulación de prueba conforme al Art. 41 (<=24h)',
+                                            'admin'
+                                        );
+                                        downloadTextBlob(
+                                            `Anulacion_DFE_${ev.documentoOriginal.numero}.json`,
+                                            JSON.stringify(ev, null, 2),
+                                            'application/json;charset=utf-8'
+                                        );
+                                    }}
+                                    className="rounded-xl border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20"
+                                >
+                                    🚫 Descargar JSON Anulación (Art. 41)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        const previewSale: Sale = {
+                                            ...sampleSale,
+                                            documentType: 'FACTURA',
+                                            caee: buildSarDfeDocumentJson(sampleSale, safeCfg, { ...dfeCfg, mode: 'DFE_PRUEBAS' }).documento.caee
+                                        };
+                                        const html = await db.generateTicketHTML(previewSale);
+                                        openHtmlInPrintModal(html, 'Vista Previa Representación Gráfica DFE (Art. 35-B)');
+                                    }}
+                                    className="rounded-xl bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow hover:bg-emerald-300"
+                                >
+                                    🖨️ Ver Representación Gráfica (Art. 35-B)
+                                </button>
+                            </div>
+                        </div>
+
+                        <Card>
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h3 className="text-base font-extrabold text-slate-900">
+                                        Diagnóstico de Cumplimiento — Artículo 54-A (Acuerdo 739-2026)
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                        Requisitos legales del sistema informático y del contribuyente ante el SAR
+                                    </p>
+                                </div>
+                                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700">
+                                    Modalidad actual: {dfeCfg.mode === 'CAI_VIGENTE' ? 'CAI Vigente' : dfeCfg.mode}
+                                </span>
+                            </div>
+
+                            <div className="divide-y divide-slate-100">
+                                {report.checks.map((item) => (
+                                    <div key={item.id} className="flex items-start justify-between gap-3 py-3">
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span className="text-sm font-bold text-slate-900">{item.label}</span>
+                                                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+                                                    {item.article}
+                                                </span>
+                                            </div>
+                                            <p className="mt-0.5 text-xs text-slate-500">{item.detail}</p>
+                                        </div>
+                                        <span
+                                            className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
+                                                item.status === 'ok'
+                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                    : item.status === 'pending_sar'
+                                                    ? 'bg-indigo-100 text-indigo-800'
+                                                    : 'bg-amber-100 text-amber-800'
+                                            }`}
+                                        >
+                                            {item.status === 'ok'
+                                                ? '✓ Listo'
+                                                : item.status === 'pending_sar'
+                                                ? '⏳ Espera SAR'
+                                                : '⚠️ Pendiente'}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        </Card>
+
+                        <Card>
+                            <h3 className="text-sm font-extrabold text-slate-900">
+                                Leyenda Obligatoria en Ticket / PDF (Art. 35-B — Texto Literal)
+                            </h3>
+                            <p className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs italic leading-relaxed text-slate-700">
+                                “{ART_35B_GRAPHIC_LEGEND}”
+                            </p>
+                            <p className="mt-2 text-[11px] text-slate-500">
+                                Puedes activar el modo de pruebas o registrar tu Firma Electrónica Avanzada en{' '}
+                                <strong>Ajustes → Negocio y SAR → Preparación Factura Electrónica SAR</strong>.
+                            </p>
+                        </Card>
+                    </div>
+                );
+            })()}
 
             {filteredSales.length === 0 && activeTab === 'ingresos' && (
                 <div className="text-center py-12 bg-white rounded-2xl border border-dashed">

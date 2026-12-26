@@ -43,6 +43,13 @@ import { getState, replaceState, update } from '../src/tshirt/lib/store';
 import { dayKey } from '../src/tshirt/lib/time';
 import type { CartLine } from '../src/tshirt/lib/types';
 import { computeTShirtPeriodMetrics, isCgsSarMirrorSale } from '../src/lib/unifiedMetrics';
+import {
+  ART_35B_GRAPHIC_LEGEND,
+  buildSarDfeCancellationJson,
+  buildSarDfeDocumentJson,
+  DEFAULT_SAR_DFE_CONFIG,
+  evaluateArt54ACompliance
+} from '../src/lib/sarDfe';
 import { buildSingleLabelZpl, buildSingleLabelTspl } from '../src/services/labelPrinter';
 
 const BRAND_ID = 'b-bc';
@@ -976,6 +983,74 @@ test('28. Catálogo público publica precio normal tachado (oferta) y descuento 
   assert.equal(pubOff.priceCompareAt, 0);
   assert.equal(pubOff.enableWholesale, false);
 });
+
+test('29. SAR Acuerdo 739-2026 genera JSON DFE (CAEE, moneda Lempira, leyenda Art. 35-B), evento de anulación <=24h (Art. 41) y diagnóstico Art. 54-A', () => {
+  const company: any = {
+    name: 'Creativos Gift Shop',
+    rtn: '0801-1990-123456',
+    address: 'Tegucigalpa, Honduras',
+    phone: '+504 9999-9999',
+    email: 'hola@creativosgift.com',
+    cai: 'A1B2C3-D4E5F6-112233-445566-778899-0A',
+    billingRangeStart: '000-001-01-00000001',
+    billingRangeEnd: '000-001-01-00001000',
+    billingDeadline: '2027-06-30',
+    currentInvoiceNumber: 42
+  };
+  const sale: any = {
+    id: 'sale-739-1',
+    folio: '000-001-01-00000042',
+    cai: company.cai,
+    date: '2027-01-10T10:00:00.000Z',
+    items: [
+      { id: 'p1', code: 'CGS-01', name: 'Camisa 3D DTF', price: 350, quantity: 2, isTaxable: true }
+    ],
+    subtotal: 608.7,
+    taxAmount: 91.3,
+    discount: 0,
+    total: 700,
+    paymentMethod: 'Transferencia',
+    customerName: 'María López',
+    documentType: 'FACTURA',
+    status: 'active'
+  };
+
+  const dfe = buildSarDfeDocumentJson(sale, company, { ...DEFAULT_SAR_DFE_CONFIG, mode: 'DFE_PRUEBAS' });
+  assert.equal(dfe.normativa, 'ACUERDO-739-2026');
+  assert.equal(dfe.documento.moneda, 'HNL');
+  assert.equal(dfe.documento.etiquetaMoneda, 'Lempira');
+  assert.ok(dfe.documento.caee.startsWith('CAEE-SIM-'));
+  assert.equal(dfe.documento.leyendaArt35B, ART_35B_GRAPHIC_LEGEND);
+  assert.equal(dfe.documento.limiteTransmisionISO, '2027-01-11T10:00:00.000Z');
+  assert.equal(dfe.totales.total, 700);
+  assert.equal(dfe.pago.esElectronico, true);
+
+  const cancelInTime = buildSarDfeCancellationJson(
+    sale,
+    company,
+    DEFAULT_SAR_DFE_CONFIG,
+    'Error de digitación',
+    'admin',
+    '2027-01-10T18:00:00.000Z'
+  );
+  assert.equal(cancelInTime.dentroPlazo24Horas, true);
+
+  const cancelLate = buildSarDfeCancellationJson(
+    sale,
+    company,
+    DEFAULT_SAR_DFE_CONFIG,
+    'Fuera de plazo',
+    'admin',
+    '2027-01-11T12:00:00.000Z'
+  );
+  assert.equal(cancelLate.dentroPlazo24Horas, false);
+
+  const diag = evaluateArt54ACompliance(company, DEFAULT_SAR_DFE_CONFIG);
+  assert.equal(diag.systemReadyCount, 4);
+  assert.equal(diag.systemTotalCount, 4);
+  assert.equal(diag.businessReadyCount, 3); // falta solo Firma Electrónica Avanzada
+});
+
 
 
 

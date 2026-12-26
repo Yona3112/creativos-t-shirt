@@ -238,6 +238,12 @@ export interface Sale {
   dedication?: string;    // AI-generated or manual dedication for cards
   fulfillmentHistory?: StatusHistoryEntry[]; // History of status changes
   designAssets?: SaleAttachment[]; // Feature 4: Cloud design vault
+  caee?: string; // Código de Autorización de Emisión Electrónica (Acuerdo 739-2026, Art. 35-A)
+  dfeStatus?: 'NOT_APPLICABLE' | 'PENDING_TRANSMISSION' | 'TRANSMITTED' | 'VALIDATED_SAR' | 'CANCELLED_SAR' | 'CONTINGENCY_OVERDUE' | 'ERROR';
+  dfeConsultUrl?: string; // URL de consulta en portal SAR (Art. 35-B)
+  dfeTransmittedAt?: string;
+  dfeTransmissionDeadline?: string; // Límite legal <= 24h (Art. 54)
+  dfeCancellationEventId?: string; // Evento de anulación electrónica <= 24h (Art. 41)
   updatedAt?: string; // Timestamp for sync tracking
   createdAt?: string; // Precise creation timestamp
   _synced?: boolean;

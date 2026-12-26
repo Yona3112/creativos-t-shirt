@@ -8,6 +8,12 @@ import {
   PriceHistoryEntry, PaymentDetails, AuditLog, OrderTracking
 } from '../types';
 import { logger } from './logger';
+import {
+  ART_35B_GRAPHIC_LEGEND,
+  buildSarConsultUrl,
+  generatePreviewCaee,
+  getSarDfeConfig
+} from '../lib/sarDfe';
 
 // --- DATABASE CONFIGURATION (DEXIE) ---
 class AppDatabase extends Dexie {
@@ -2126,10 +2132,24 @@ export class StorageService {
 
   async generateTicketHTML(sale: Sale, customer?: Customer): Promise<string> {
     const settings = await this.getSettings();
+    const dfeCfg = getSarDfeConfig();
     const isFiscal = sale.documentType === 'FACTURA';
     const isOrder = sale.isOrder && (sale.balance || 0) > 0;
+    const isElectronicDfe = isFiscal && (Boolean(sale.caee) || dfeCfg.mode !== 'CAI_VIGENTE');
+    const resolvedCaee = isElectronicDfe
+      ? sale.caee || generatePreviewCaee(settings.rtn || '', sale.folio || sale.id, sale.date || new Date().toISOString())
+      : '';
+    const resolvedConsultUrl = isElectronicDfe
+      ? sale.dfeConsultUrl || buildSarConsultUrl(resolvedCaee, dfeCfg.sarConsultBaseUrl)
+      : '';
 
-    const title = isOrder ? 'TICKET DE PEDIDO' : (isFiscal ? 'FACTURA' : 'TICKET DE VENTA');
+    const title = isOrder
+      ? 'TICKET DE PEDIDO'
+      : isElectronicDfe
+      ? 'FACTURA ELECTRÓNICA'
+      : isFiscal
+      ? 'FACTURA'
+      : 'TICKET DE VENTA';
     const dateStr = new Date(sale.date).toLocaleString('es-HN');
 
     const itemsHtml = (sale.items || []).map(item => `
@@ -2173,10 +2193,11 @@ export class StorageService {
           <p class="bold" style="font-size: 14px;">${title}</p>
           <p class="bold">NO.${sale.folio}</p>
           <p style="font-size: 10px;">${dateStr}</p>
+          ${isFiscal ? `<p style="font-size: 10px; margin: 2px 0;">Moneda: Lempira (L)</p>` : ''}
         </div>
 
         <div class="hr"></div>
-        <p><strong>Cliente:</strong> ${customer?.name || 'Consumidor Final'}</p>
+        <p><strong>Cliente:</strong> ${customer?.name || sale.customerName || 'Consumidor Final'}</p>
         ${customer?.rtn ? `<p><strong>RTN:</strong> ${customer.rtn}</p>` : ''}
 
         <div class="hr"></div>
@@ -2207,10 +2228,16 @@ export class StorageService {
 
         ${isFiscal ? `
           <div class="hr"></div>
-          <div style="font-size: 10px;">
-            <p><strong>CAI:</strong> ${settings.cai}</p>
+          <div style="font-size: 10px; word-break: break-all;">
+            <p><strong>CAI:</strong> ${sale.cai || settings.cai}</p>
             <p><strong>Rango Atzr:</strong><br/>${settings.billingRangeStart} al ${settings.billingRangeEnd}</p>
             <p><strong>Fecha Límite:</strong> ${settings.billingDeadline}</p>
+            ${isElectronicDfe ? `
+              <div class="hr"></div>
+              <p><strong>CAEE (Art. 35-A):</strong><br/>${resolvedCaee}</p>
+              <p><strong>Consulta SAR (URL):</strong><br/>${resolvedConsultUrl}</p>
+              ${dfeCfg.mode === 'DFE_PRUEBAS' ? `<p style="margin-top:4px;">[MODO PRUEBAS — PRE-PROTOCOLO ART. 58]</p>` : ''}
+            ` : ''}
           </div>
         ` : ''}
 
@@ -2219,9 +2246,10 @@ export class StorageService {
           <div style="font-size: 8px; margin-top: 5px; text-align: left;">
             ${settings.warrantyPolicy ? `<p><strong>Garantía:</strong> ${settings.warrantyPolicy}</p>` : ''}
             ${settings.returnPolicy ? `<p><strong>Devoluciones:</strong> ${settings.returnPolicy}</p>` : ''}
+            ${isElectronicDfe ? `<p style="margin-top:6px; line-height:1.35;">${ART_35B_GRAPHIC_LEGEND}</p>` : ''}
           </div>
           <hr/>
-          <p>${isFiscal ? 'ORIGINAL: CLIENTE / COPIA: EMISOR' : 'ESTE NO ES UN DOCUMENTO FISCAL'}</p>
+          <p>${isElectronicDfe ? 'REPRESENTACIÓN GRÁFICA DFE — ACUERDO 739-2026' : (isFiscal ? 'ORIGINAL: CLIENTE / COPIA: EMISOR' : 'ESTE NO ES UN DOCUMENTO FISCAL')}</p>
         </div>
       </body>
       </html>

@@ -3,6 +3,12 @@ import { db } from '../services/storageService';
 import { CompanySettings, User, UserRole } from '../types';
 import { Button, Input, Alert, Modal, ConfirmDialog, showToast } from '../components/UIComponents';
 import { updateSettings as updateTShirtSettings } from '../tshirt/lib/actions';
+import {
+  getSarDfeConfig,
+  saveSarDfeConfig,
+  type SarBillingMode,
+  type SarDfeConfig
+} from '../lib/sarDfe';
 
 export type PosSettingsSection = 'business' | 'users' | 'all';
 
@@ -52,8 +58,13 @@ class SettingsErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBou
 
 const SettingsContent: React.FC<SettingsProps> = ({ onUpdate, section = 'all' }) => {
   const [settings, setSettings] = useState<CompanySettings | null>(null);
+  const [dfeConfig, setDfeConfig] = useState<SarDfeConfig>(() => getSarDfeConfig());
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const updateDfe = (patch: Partial<SarDfeConfig>) => {
+    setDfeConfig(saveSarDfeConfig(patch));
+  };
 
   const [users, setUsers] = useState<User[]>([]);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
@@ -340,6 +351,103 @@ const SettingsContent: React.FC<SettingsProps> = ({ onUpdate, section = 'all' })
                 </div>
               </div>
             </div>
+
+            <details className="group border-t border-slate-100 bg-indigo-50/40 px-5 py-3.5">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-extrabold text-indigo-950">
+                <span>⚡ Preparación Factura Electrónica SAR (Acuerdo 739-2026 · CAEE)</span>
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200">
+                  {dfeConfig.mode === 'CAI_VIGENTE'
+                    ? 'CAI Vigente (Actual)'
+                    : dfeConfig.mode === 'DFE_PRUEBAS'
+                    ? 'DFE Pruebas'
+                    : 'DFE Producción'}
+                </span>
+              </summary>
+
+              <div className="mt-3 space-y-3 border-t border-indigo-100 pt-3">
+                <p className="text-[11px] text-indigo-900/80">
+                  El <strong>Acuerdo 739-2026</strong> entra en vigor el <strong>6 de enero de 2027</strong>.
+                  Sigues facturando con tu <strong>CAI vigente</strong> hasta que el SAR publique el calendario y los
+                  protocolos JSON (Arts. 57 y 58). Cuando te toque, activa aquí el modo electrónico:
+                </p>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      Modalidad de Emisión
+                    </label>
+                    <select
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs font-bold text-slate-800"
+                      value={dfeConfig.mode}
+                      onChange={(e) => updateDfe({ mode: e.target.value as SarBillingMode })}
+                    >
+                      <option value="CAI_VIGENTE">CAI Vigente (Recomendado hoy)</option>
+                      <option value="DFE_PRUEBAS">DFE Electrónica — Simulación / Pruebas (Art. 35-B)</option>
+                      <option value="DFE_PRODUCCION">DFE Electrónica — Producción SAR (Art. 58)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      Referencia Certificado Firma Electrónica (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 font-mono text-xs"
+                      placeholder="Ej. SAR-FEA-2027-XXXX"
+                      value={dfeConfig.signatureCertSerial}
+                      onChange={(e) => updateDfe({ signatureCertSerial: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-100 bg-white px-3 py-2 text-xs font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-indigo-600"
+                      checked={dfeConfig.hasElectronicSignature}
+                      onChange={(e) => updateDfe({ hasElectronicSignature: e.target.checked })}
+                    />
+                    <span>Ya tramité mi Firma Electrónica Avanzada (Art. 35-A)</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-100 bg-white px-3 py-2 text-xs font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-indigo-600"
+                      checked={dfeConfig.acceptsElectronicPayments}
+                      onChange={(e) => updateDfe({ acceptsElectronicPayments: e.target.checked })}
+                    />
+                    <span>Acepto pagos electrónicos: Tarjeta/Transf. (Art. 54-A)</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      URL API Transmisión SAR (cuando publiquen Art. 58)
+                    </label>
+                    <input
+                      type="url"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2 font-mono text-xs"
+                      placeholder="https://api.sar.gob.hn/dfe/v1 (pendiente SAR)"
+                      value={dfeConfig.sarApiBaseUrl}
+                      onChange={(e) => updateDfe({ sarApiBaseUrl: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      URL Consulta Pública SAR (Art. 35-B)
+                    </label>
+                    <input
+                      type="url"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2 font-mono text-xs"
+                      value={dfeConfig.sarConsultBaseUrl}
+                      onChange={(e) => updateDfe({ sarConsultBaseUrl: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+            </details>
           </section>
 
           {/* 3. Preferencias de Ticket y App */}
