@@ -8,6 +8,8 @@ import {
   round2
 } from '../lib/unifiedMetrics';
 
+import { isAdminRole } from '../lib/permissions';
+
 const TShirtNewOrder = lazy(() => import('../tshirt/pages/NewOrder'));
 const TShirtInventory = lazy(() => import('../tshirt/pages/Inventory'));
 const TShirtOrders = lazy(() => import('../tshirt/pages/Orders'));
@@ -23,6 +25,10 @@ const PosOrders = lazy(() => import('./Orders').then((m) => ({ default: m.Orders
 const PosCustomers = lazy(() => import('./Customers').then((m) => ({ default: m.Customers })));
 const PosReports = lazy(() => import('./Reports').then((m) => ({ default: m.Reports })));
 const PosSettings = lazy(() => import('./Settings').then((m) => ({ default: m.Settings })));
+const PosProductionCalendar = lazy(() => import('./ProductionCalendar').then((m) => ({ default: m.ProductionCalendar })));
+const PosCashCut = lazy(() => import('./CashCut').then((m) => ({ default: m.CashCut })));
+const PosExpenses = lazy(() => import('./Expenses').then((m) => ({ default: m.Expenses })));
+const PosSARBooks = lazy(() => import('./SARBooks').then((m) => ({ default: m.SARBooks })));
 
 interface TabItem {
   id: string;
@@ -173,9 +179,10 @@ export const UnifiedInventoryPage: React.FC<any> = ({ initialTab = 'tshirt', ini
 };
 
 export const UnifiedOrdersPage: React.FC<any> = ({ initialTab = 'tshirt', onNavigate, ...posProps }) => {
-  const [tab, setTab] = useState<string>(initialTab === 'pos' ? 'pos' : 'tshirt');
+  const resolveOrderTab = (t?: string) => (t === 'pos' ? 'pos' : t === 'calendar' ? 'calendar' : 'tshirt');
+  const [tab, setTab] = useState<string>(() => resolveOrderTab(initialTab));
   useEffect(() => {
-    setTab(initialTab === 'pos' ? 'pos' : 'tshirt');
+    setTab(resolveOrderTab(initialTab));
   }, [initialTab]);
   const navTShirt = (s: Section) => {
     const mapped = mapTShirtSectionToAppPage(s);
@@ -184,12 +191,13 @@ export const UnifiedOrdersPage: React.FC<any> = ({ initialTab = 'tshirt', onNavi
   return (
     <div className="space-y-4">
       <TabBar
-        label="Pedidos unificados"
+        label="Pedidos y agenda"
         activeTab={tab}
         onChange={setTab}
         tabs={[
           { id: 'tshirt', label: 'Pedidos Camisas 3D', iconClass: 'fas fa-tshirt' },
-          { id: 'pos', label: 'Pedidos Regalos / POS', iconClass: 'fas fa-clipboard-list' }
+          { id: 'pos', label: 'Pedidos Regalos / POS', iconClass: 'fas fa-clipboard-list' },
+          { id: 'calendar', label: 'Agenda', iconClass: 'fas fa-calendar-alt' }
         ]}
       />
       <Suspense fallback={<Loader />}>
@@ -197,8 +205,48 @@ export const UnifiedOrdersPage: React.FC<any> = ({ initialTab = 'tshirt', onNavi
           <div className="tshirt-studio-scope">
             <TShirtOrders navigate={navTShirt} />
           </div>
+        ) : tab === 'calendar' ? (
+          <PosProductionCalendar sales={posProps.sales || []} onNavigate={onNavigate} />
         ) : (
           <PosOrders {...posProps} />
+        )}
+      </Suspense>
+    </div>
+  );
+};
+
+export const UnifiedCashPage: React.FC<any> = ({
+  initialTab = 'cashCut',
+  user,
+  branchId,
+  settings,
+  onUpdate
+}) => {
+  const canSeeExpenses = isAdminRole(user?.role);
+  const resolveCashTab = (t?: string) => (t === 'expenses' && canSeeExpenses ? 'expenses' : 'cashCut');
+  const [tab, setTab] = useState<string>(() => resolveCashTab(initialTab));
+  useEffect(() => {
+    setTab(resolveCashTab(initialTab));
+  }, [initialTab, canSeeExpenses]);
+
+  return (
+    <div className="space-y-4">
+      {canSeeExpenses && (
+        <TabBar
+          label="Caja y gastos"
+          activeTab={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'cashCut', label: 'Cierre de Caja', iconClass: 'fas fa-calculator' },
+            { id: 'expenses', label: 'Gastos Operativos', iconClass: 'fas fa-receipt' }
+          ]}
+        />
+      )}
+      <Suspense fallback={<Loader />}>
+        {tab === 'expenses' && canSeeExpenses ? (
+          <PosExpenses user={user} onUpdate={onUpdate} settings={settings} />
+        ) : (
+          <PosCashCut user={user} branchId={branchId} />
         )}
       </Suspense>
     </div>
@@ -303,9 +351,10 @@ export const UnifiedCustomersPage: React.FC<any> = ({ initialTab = 'consolidated
 
 export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated', onNavigate, ...posProps }) => {
   const tshirtState = useAppState();
-  const [tab, setTab] = useState<string>(initialTab || 'consolidated');
+  const resolveReportTab = (t?: string) => (t === 'tshirt' || t === 'pos' || t === 'sar' ? t : 'consolidated');
+  const [tab, setTab] = useState<string>(() => resolveReportTab(initialTab));
   useEffect(() => {
-    setTab(initialTab || 'consolidated');
+    setTab(resolveReportTab(initialTab));
   }, [initialTab]);
 
   const summary = useMemo(() => {
@@ -352,13 +401,14 @@ export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated',
   return (
     <div className="space-y-4">
       <TabBar
-        label="Reportes consolidados"
+        label="Reportes y libros SAR"
         activeTab={tab}
         onChange={setTab}
         tabs={[
-          { id: 'consolidated', label: 'Consolidado (Todo)', iconClass: 'fas fa-layer-group' },
-          { id: 'tshirt', label: 'Reportes Camisas 3D', iconClass: 'fas fa-tshirt' },
-          { id: 'pos', label: 'Reportes Gift POS', iconClass: 'fas fa-chart-bar' }
+          { id: 'consolidated', label: 'Consolidado', iconClass: 'fas fa-layer-group' },
+          { id: 'tshirt', label: 'Camisas 3D', iconClass: 'fas fa-tshirt' },
+          { id: 'pos', label: 'Gift POS', iconClass: 'fas fa-chart-bar' },
+          { id: 'sar', label: 'Libros SAR / DFE', iconClass: 'fas fa-book' }
         ]}
       />
       {tab === 'consolidated' ? (
@@ -397,6 +447,8 @@ export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated',
             <div className="tshirt-studio-scope">
               <TShirtReports />
             </div>
+          ) : tab === 'sar' ? (
+            <PosSARBooks />
           ) : (
             <PosReports {...posProps} />
           )}

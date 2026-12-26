@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { User, Branch, CompanySettings } from '../types';
 import { WhatsAppButton, Modal } from './UIComponents';
-import { canAccessPage } from '../lib/permissions';
+import { canAccessPage, getVisibleMenuGroups, MENU_GROUPS, MENU_ITEMS } from '../lib/permissions';
+export { MENU_GROUPS, MENU_ITEMS };
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -22,22 +23,11 @@ interface LayoutProps {
   alerts?: { type: string; message: string; link?: string }[];
 }
 
-const MENU_ITEMS = [
-  { id: 'dashboard', label: 'Inicio', icon: 'home' },
-  { id: 'pos', label: 'Vender / Pedido', icon: 'cash-register' },
+const MOBILE_BOTTOM_TABS: Array<{ id: string; label: string; icon: string }> = [
+  { id: 'pos', label: 'Vender', icon: 'cash-register' },
   { id: 'orders', label: 'Pedidos', icon: 'clipboard-list' },
-  { id: 'catalog3d', label: 'Catálogo 3D', icon: 'cube' },
-  { id: 'workshop', label: 'Cola de Taller', icon: 'tools' },
-  { id: 'products', label: 'Inventario', icon: 'tshirt' },
-  { id: 'calendar', label: 'Agenda de Producción', icon: 'calendar-alt' },
-  { id: 'customers', label: 'Clientes', icon: 'users' },
-  { id: 'cashCut', label: 'Cierre de Caja', icon: 'calculator' },
-  { id: 'expenses', label: 'Gastos', icon: 'receipt' },
-  { id: 'credits', label: 'Créditos y Cobros', icon: 'hand-holding-usd' },
-  { id: 'salesHistory', label: 'Historial de Ventas', icon: 'file-invoice-dollar' },
-  { id: 'reports', label: 'Reportes', icon: 'chart-bar' },
-  { id: 'sarBooks', label: 'Libros SAR', icon: 'book' },
-  { id: 'settings', label: 'Ajustes', icon: 'cog' },
+  { id: 'workshop', label: 'Taller', icon: 'tools' },
+  { id: 'catalog3d', label: 'Catálogo', icon: 'cube' }
 ];
 
 // Notification Bell for Low Stock, Overdue Credits, Pending Orders
@@ -151,7 +141,9 @@ export const Layout: React.FC<LayoutProps> = ({
     label: string;
   } | null>(null);
 
-  const filteredMenu = MENU_ITEMS.filter((item) => canAccessPage(user?.role, item.id));
+  const visibleGroups = getVisibleMenuGroups(user?.role);
+
+  const visibleBottomTabs = MOBILE_BOTTOM_TABS.filter((t) => canAccessPage(user?.role, t.id));
 
   const activeTitle =
     MENU_ITEMS.find((i) => i.id === activePage)?.label || settings?.name || 'Creativos Gift';
@@ -284,7 +276,7 @@ export const Layout: React.FC<LayoutProps> = ({
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white border-r border-gray-200 transition-transform duration-300 transform ${
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-72 lg:w-64 bg-white border-r border-gray-200 transition-transform duration-300 transform ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0 flex flex-col shrink-0 font-sans`}
         style={{
@@ -292,7 +284,7 @@ export const Layout: React.FC<LayoutProps> = ({
           paddingBottom: 'env(safe-area-inset-bottom)'
         }}
       >
-        <div className="h-24 flex flex-col items-center justify-center px-5 border-b border-gray-100 mb-2 shrink-0 bg-gradient-to-b from-primary/5 to-transparent relative">
+        <div className="h-20 flex flex-col items-center justify-center px-5 border-b border-gray-100 shrink-0 bg-gradient-to-b from-primary/5 to-transparent relative">
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -305,7 +297,7 @@ export const Layout: React.FC<LayoutProps> = ({
             <button
               type="button"
               onClick={() => setShowLogoModal(true)}
-              className="w-12 h-12 rounded-2xl bg-white flex items-center justify-center shadow-xl shadow-primary/10 shrink-0 p-1.5 hover:scale-105 transition-all cursor-zoom-in group relative border border-gray-50"
+              className="w-11 h-11 rounded-2xl bg-white flex items-center justify-center shadow-lg shadow-primary/10 shrink-0 p-1.5 hover:scale-105 transition-all cursor-zoom-in group relative border border-gray-50"
             >
               {settings?.logo ? (
                 <img src={settings.logo} className="w-full h-full object-contain transition-all" alt="Logo" />
@@ -320,7 +312,7 @@ export const Layout: React.FC<LayoutProps> = ({
               <span className="text-sm font-black text-gray-900 leading-tight tracking-tight uppercase break-words line-clamp-2">
                 {settings?.name || 'Creativos Gift'}
               </span>
-              <div className="flex items-center gap-2 mt-1">
+              <div className="flex items-center gap-2 mt-0.5">
                 <span className="w-2 h-2 rounded-full bg-green-500"></span>
                 <span className="text-[9px] font-black text-gray-400 uppercase tracking-widest">
                   Punto de Venta
@@ -330,49 +322,67 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-4 space-y-1.5 custom-scrollbar">
-          {filteredMenu.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onNavigate(item.id);
-                setSidebarOpen(false);
-              }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-bold tracking-tight transition-all relative group
-                ${
-                  activePage === item.id
-                    ? 'bg-primary text-white shadow-lg shadow-primary/25 translate-x-1'
-                    : 'text-gray-600 hover:bg-primary/5 hover:text-primary'
-                }`}
-            >
-              <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all
-                ${
-                  activePage === item.id
-                    ? 'bg-white/20 scale-110 shadow-sm'
-                    : 'bg-gray-100 group-hover:bg-primary/10 text-gray-500 group-hover:text-primary'
-                }`}
-              >
-                <i className={`fas fa-${item.icon} text-sm`}></i>
-              </div>
-              <span className="flex-1 text-left truncate whitespace-nowrap">{item.label}</span>
-              {badges[item.id] > 0 && (
-                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full min-w-[20px] text-center shadow-lg border border-white/20">
-                  {badges[item.id]}
-                </span>
-              )}
-            </button>
+        <nav className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4 custom-scrollbar" aria-label="Menú principal">
+          {visibleGroups.map((group) => (
+            <div key={group.id} className="space-y-1">
+              <p className="px-3 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                {group.label}
+              </p>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onNavigate(item.id);
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-bold tracking-tight transition-all relative group
+                    ${
+                      activePage === item.id
+                        ? 'bg-primary text-white shadow-lg shadow-primary/25 translate-x-0.5'
+                        : 'text-gray-600 hover:bg-primary/5 hover:text-primary'
+                    }`}
+                >
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all
+                    ${
+                      activePage === item.id
+                        ? 'bg-white/20 scale-105 shadow-sm'
+                        : 'bg-gray-100 group-hover:bg-primary/10 text-gray-500 group-hover:text-primary'
+                    }`}
+                  >
+                    <i className={`fas fa-${item.icon} text-sm`}></i>
+                  </div>
+                  <span className="flex-1 text-left truncate whitespace-nowrap">{item.label}</span>
+                  {badges[item.id] > 0 && (
+                    <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full min-w-[20px] text-center shadow-sm border border-white/20">
+                      {badges[item.id]}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
-        <div className="p-4 border-t border-gray-100">
+        <div className="p-3.5 border-t border-gray-100 space-y-2">
+          {user && (
+            <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="w-8 h-8 rounded-full bg-primary/10 text-primary font-black text-xs flex items-center justify-center shrink-0">
+                {user.name?.charAt(0) || '?'}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-extrabold text-slate-800 truncate">{user.name}</p>
+                <p className="text-[10px] font-bold uppercase text-slate-400">{user.role}</p>
+              </div>
+            </div>
+          )}
           <button
             type="button"
             onClick={onLogout}
-            className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold text-red-500 hover:bg-red-50"
+            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-red-500 hover:bg-red-50 transition"
           >
-            <i className="fas fa-sign-out-alt"></i> Salir
+            <i className="fas fa-sign-out-alt"></i> Cerrar sesión
           </button>
         </div>
       </aside>
@@ -454,11 +464,62 @@ export const Layout: React.FC<LayoutProps> = ({
 
         <div
           key={activePage}
-          className="flex-1 overflow-y-auto p-4 lg:p-8 relative animate-fade-in-up"
-          style={{ paddingBottom: 'calc(1.5rem + env(safe-area-inset-bottom))' }}
+          className="flex-1 overflow-y-auto p-4 lg:p-8 relative animate-fade-in-up pb-24 lg:pb-8"
+          style={{ paddingBottom: 'calc(5.25rem + env(safe-area-inset-bottom))' }}
         >
           {children}
         </div>
+
+        {/* Barra inferior estilo iPhone para acceso con el pulgar */}
+        <nav
+          aria-label="Navegación rápida móvil"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        >
+          <div className="grid grid-cols-5 h-16 max-w-lg mx-auto px-1">
+            {visibleBottomTabs.map((tab) => {
+              const isActive = activePage === tab.id && !sidebarOpen;
+              const badgeCount = badges[tab.id] || 0;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setSidebarOpen(false);
+                    onNavigate(tab.id);
+                  }}
+                  className={`flex flex-col items-center justify-center gap-1 relative transition active:scale-95 ${
+                    isActive ? 'text-primary font-black' : 'text-slate-500 font-semibold'
+                  }`}
+                >
+                  <div className="relative">
+                    <i className={`fas fa-${tab.icon} text-lg`} />
+                    {badgeCount > 0 && (
+                      <span className="absolute -top-1.5 -right-2.5 bg-red-500 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full min-w-[16px] text-center leading-4 shadow">
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] leading-none truncate max-w-full">{tab.label}</span>
+                  {isActive && <span className="absolute top-0 inset-x-3 h-0.5 bg-primary rounded-b-full" />}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Abrir menú completo"
+              className={`flex flex-col items-center justify-center gap-1 relative transition active:scale-95 ${
+                sidebarOpen ? 'text-primary font-black' : 'text-slate-500 font-semibold'
+              }`}
+            >
+              <i className={`fas ${sidebarOpen ? 'fa-times' : 'fa-bars'} text-lg`} />
+              <span className="text-[10px] leading-none">Menú</span>
+              {sidebarOpen && <span className="absolute top-0 inset-x-3 h-0.5 bg-primary rounded-b-full" />}
+            </button>
+          </div>
+        </nav>
+
         {settings?.showFloatingWhatsapp && <WhatsAppButton phoneNumber={settings.whatsappNumber} />}
 
         {/* LOGO MODAL */}

@@ -1,7 +1,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeHtml, safeImgSrc, safeCssColor, jsString } from '../src/lib/html';
-import { canAccessPage, getDefaultPageForRole } from '../src/lib/permissions';
+import { canAccessPage, getDefaultPageForRole, getVisibleMenuGroups, MENU_GROUPS } from '../src/lib/permissions';
 import { UserRole } from '../src/types';
 
 import {
@@ -1218,6 +1218,29 @@ test('32. Ola 2 Rust WASM recompilado: Deposito clasifica como transfer (no card
   assert.equal(missingDate.rc, 1);
   assert.ok(String(missingDate.data.error || '').includes('todayIso'));
 });
+
+test('33. Ola 3 Menú Simplificado: 4 grupos claros, Admin ve 12 ítems y Vendedor ve 9 ítems sin módulos restringidos', () => {
+  assert.equal(MENU_GROUPS.length, 4);
+  const adminGroups = getVisibleMenuGroups(UserRole.ADMIN);
+  const adminIds = adminGroups.flatMap((g) => g.items.map((i) => i.id));
+  assert.equal(adminGroups.length, 4);
+  assert.equal(adminIds.length, 12);
+  assert.equal(new Set(adminIds).size, adminIds.length); // sin duplicados
+
+  const vendorGroups = getVisibleMenuGroups(UserRole.VENDEDOR);
+  const vendorIds = vendorGroups.flatMap((g) => g.items.map((i) => i.id));
+  assert.equal(vendorGroups.length, 3); // no ve el grupo Administración
+  assert.ok(!vendorIds.includes('dashboard'));
+  assert.ok(!vendorIds.includes('reports'));
+  assert.ok(!vendorIds.includes('settings'));
+  assert.ok(!vendorIds.includes('expenses'));
+  assert.ok(!vendorIds.includes('sarBooks'));
+  assert.ok(vendorIds.includes('pos'));
+  assert.ok(vendorIds.includes('orders'));
+  assert.ok(vendorIds.includes('workshop'));
+  assert.ok(vendorIds.includes('cashCut'));
+});
+
 
 
 

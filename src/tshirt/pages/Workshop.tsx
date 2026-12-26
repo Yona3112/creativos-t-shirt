@@ -47,10 +47,16 @@ export default function Workshop() {
         }
       }
     }
+    const SIZE_ORDER = ['2XS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', 'XXL', '3XL', 'XXXL', '4XL'];
+    const sizeRank = (sz: string) => {
+      const idx = SIZE_ORDER.indexOf((sz || '').trim().toUpperCase());
+      return idx >= 0 ? idx : 999;
+    };
     const list = Array.from(map.values()).sort(
       (a, b) =>
         a.brandName.localeCompare(b.brandName) ||
         a.colorName.localeCompare(b.colorName) ||
+        sizeRank(a.size) - sizeRank(b.size) ||
         a.size.localeCompare(b.size)
     );
     return { list, totalUnits };

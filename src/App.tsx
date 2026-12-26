@@ -16,20 +16,12 @@ const CustomerCatalogView = lazy(() =>
   import('./tshirt/pages/Catalog3D').then((m) => ({ default: m.CustomerCatalogView }))
 );
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
-const CashCut = lazy(() => import('./pages/CashCut').then((m) => ({ default: m.CashCut })));
 const Credits = lazy(() => import('./pages/Credits').then((m) => ({ default: m.Credits })));
-const Expenses = lazy(() => import('./pages/Expenses').then((m) => ({ default: m.Expenses })));
 const SalesHistory = lazy(() => import('./pages/SalesHistory').then((m) => ({ default: m.SalesHistory })));
-const SARBooks = lazy(() => import('./pages/SARBooks').then((m) => ({ default: m.SARBooks })));
-const Promotions = lazy(() => import('./pages/Promotions').then((m) => ({ default: m.Promotions })));
-const Users = lazy(() => import('./pages/Users').then((m) => ({ default: m.Users })));
-const Branches = lazy(() => import('./pages/Branches').then((m) => ({ default: m.Branches })));
-const ProductionCalendar = lazy(() =>
-  import('./pages/ProductionCalendar').then((m) => ({ default: m.ProductionCalendar }))
-);
 const UnifiedSellPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedSellPage })));
 const UnifiedInventoryPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedInventoryPage })));
 const UnifiedOrdersPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedOrdersPage })));
+const UnifiedCashPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedCashPage })));
 const UnifiedCustomersPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedCustomersPage })));
 const UnifiedReportsPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedReportsPage })));
 const UnifiedSettingsPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedSettingsPage })));
@@ -196,17 +188,28 @@ export default function App() {
       setPageParams({});
       return;
     }
-    const nextParams = params || {};
+    let resolvedPage = page;
+    let nextParams = params || {};
+    if (page === 'calendar') {
+      resolvedPage = 'orders';
+      nextParams = { ...nextParams, tab: 'calendar' };
+    } else if (page === 'expenses') {
+      resolvedPage = 'cashCut';
+      nextParams = { ...nextParams, tab: 'expenses' };
+    } else if (page === 'sarBooks') {
+      resolvedPage = 'reports';
+      nextParams = { ...nextParams, tab: 'sar' };
+    }
     setActivePage((prevPage) => {
-      if (prevPage !== page) {
+      if (prevPage !== resolvedPage) {
         setNavHistory((hist) => [...hist.slice(-19), { page: prevPage, params: pageParamsRef.current }]);
         try {
-          window.history.pushState({ cgsNav: true, page }, '');
+          window.history.pushState({ cgsNav: true, page: resolvedPage }, '');
         } catch {
           /* ignore */
         }
       }
-      return page;
+      return resolvedPage;
     });
     setPageParams(nextParams);
   }, []);
@@ -340,7 +343,7 @@ export default function App() {
             </Button>
           </form>
           <p className="mt-6 text-center text-[11px] font-medium text-slate-400">
-            © 2026 Creativos Gift Shop • Sistema Unificado v2.4
+            © 2026 Creativos Gift Shop • Sistema Unificado v2.5
           </p>
         </Card>
         <ToastContainer />
@@ -364,7 +367,7 @@ export default function App() {
         onLogout={handleLogout}
         onChangeBranch={setCurrentBranchId}
         activePage={effectivePage}
-        onNavigate={(p) => handleNavigate(p, p === 'settings' ? { tab: 'business' } : undefined)}
+        onNavigate={(p) => handleNavigate(p, p === 'settings' ? { tab: 'store' } : undefined)}
         canGoBack={navHistory.length > 0 || effectivePage !== roleHome}
         onGoBack={handleGoBack}
         badges={badges}
@@ -440,7 +443,6 @@ export default function App() {
           )}
           {effectivePage === 'catalog3d' && <UnifiedCatalog3DPage onNavigate={handleNavigate} />}
           {effectivePage === 'workshop' && <UnifiedWorkshopPage onNavigate={handleNavigate} />}
-          {effectivePage === 'calendar' && <ProductionCalendar sales={sales} onNavigate={handleNavigate} />}
           {effectivePage === 'customers' && (
             <UnifiedCustomersPage
               initialTab={pageParams.tab || 'consolidated'}
@@ -451,9 +453,14 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {effectivePage === 'cashCut' && <CashCut user={user} branchId={currentBranchId} />}
-          {effectivePage === 'expenses' && isAdmin && (
-            <Expenses user={user} onUpdate={() => void loadLocalPosData()} settings={safeSettings} />
+          {effectivePage === 'cashCut' && (
+            <UnifiedCashPage
+              initialTab={pageParams.tab || 'cashCut'}
+              user={user}
+              branchId={currentBranchId}
+              settings={safeSettings}
+              onUpdate={() => void loadLocalPosData()}
+            />
           )}
           {effectivePage === 'credits' && <Credits settings={safeSettings} />}
           {effectivePage === 'salesHistory' && (
@@ -482,10 +489,6 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {effectivePage === 'sarBooks' && isAdmin && <SARBooks />}
-          {effectivePage === 'promotions' && isAdmin && <Promotions />}
-          {effectivePage === 'users' && isAdmin && <Users />}
-          {effectivePage === 'branches' && isAdmin && <Branches />}
           {effectivePage === 'settings' && isAdmin && (
             <UnifiedSettingsPage initialTab={pageParams.tab || 'store'} onUpdate={() => void loadLocalPosData()} />
           )}
