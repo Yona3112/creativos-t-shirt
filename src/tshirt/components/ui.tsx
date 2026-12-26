@@ -173,10 +173,11 @@ export function MoneyInput({
   }, [value]);
   return (
     <div className={`relative ${className}`}>
-      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-semibold text-slate-400">L</span>
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">L</span>
       <input
         aria-label={ariaLabel}
-        className="input pl-7 font-semibold"
+        className="input font-semibold"
+        style={{ paddingLeft: '2rem' }}
         type="number"
         inputMode="decimal"
         step="0.01"

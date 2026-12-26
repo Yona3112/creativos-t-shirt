@@ -124,10 +124,48 @@ export default function App() {
     };
   }, [user, publicStore, loadLocalPosData]);
 
-  const handleNavigate = (page: string, params?: any) => {
-    setActivePage(page);
-    setPageParams(params || {});
-  };
+  const [navHistory, setNavHistory] = useState<Array<{ page: string; params: any }>>([]);
+  const pageParamsRef = React.useRef<any>(pageParams);
+  pageParamsRef.current = pageParams;
+
+  const handleNavigate = useCallback((page: string, params?: any) => {
+    const nextParams = params || {};
+    setActivePage((prevPage) => {
+      if (prevPage !== page) {
+        setNavHistory((hist) => [...hist.slice(-19), { page: prevPage, params: pageParamsRef.current }]);
+        try {
+          window.history.pushState({ cgsNav: true, page }, '');
+        } catch {
+          /* ignore */
+        }
+      }
+      return page;
+    });
+    setPageParams(nextParams);
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    setNavHistory((hist) => {
+      if (hist.length === 0) {
+        setActivePage((cur) => (cur !== 'dashboard' ? 'dashboard' : cur));
+        setPageParams({});
+        return hist;
+      }
+      const prev = hist[hist.length - 1];
+      setActivePage(prev.page);
+      setPageParams(prev.params || {});
+      return hist.slice(0, -1);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!user || publicStore) return;
+    const onPopState = () => {
+      handleGoBack();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [user, publicStore, handleGoBack]);
 
   const handleLogin = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -238,6 +276,8 @@ export default function App() {
         onChangeBranch={setCurrentBranchId}
         activePage={activePage}
         onNavigate={(p) => handleNavigate(p)}
+        canGoBack={navHistory.length > 0 || activePage !== 'dashboard'}
+        onGoBack={handleGoBack}
         onManualUpload={async () => {
           setIsSyncing(true);
           const res = await FirebasePosService.syncAll(false);

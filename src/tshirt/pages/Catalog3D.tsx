@@ -1948,7 +1948,10 @@ export function CustomerCatalogView({
       />
 
       {/* CABECERA ESTILO SHOPIFY (SIEMPRE SIMPLE Y CLARA) */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-xl">
+      <header
+        className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 px-4 pb-3 backdrop-blur-xl"
+        style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
+      >
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">
           <button
             type="button"
