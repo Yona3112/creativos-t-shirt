@@ -389,7 +389,8 @@ service cloud.firestore {
                'originalQuoteId', 'fulfillmentStatus', 'shippingDetails', 'isOrder', 'deliveryDate',
                'deposit', 'balance', 'balancePaymentDate', 'balancePaymentMethod', 'balancePaid',
                'eventOccasion', 'eventDate', 'dedication', 'fulfillmentHistory', 'designAssets',
-               'updatedAt', 'createdAt'
+               'caee', 'dfeStatus', 'dfeConsultUrl', 'dfeTransmittedAt', 'dfeTransmissionDeadline',
+               'dfeCancellationEventId', 'updatedAt', 'createdAt'
              ]) &&
              validStr(data.id, 1, 100) &&
              validStr(data.folio, 1, 60) &&
@@ -413,6 +414,12 @@ service cloud.firestore {
              isValidOptionalNumber('balance', 0, 100000000) &&
              isValidOptionalNumber('balancePaid', 0, 100000000) &&
              isValidOptionalBool('isOrder') &&
+             isValidOptionalString('caee', 0, 160) &&
+             (!('dfeStatus' in data) || data.dfeStatus == null || data.dfeStatus in ['NOT_APPLICABLE', 'PENDING_TRANSMISSION', 'TRANSMITTED', 'VALIDATED_SAR', 'CANCELLED_SAR', 'CONTINGENCY_OVERDUE', 'ERROR']) &&
+             isValidOptionalString('dfeConsultUrl', 0, 500) &&
+             isValidOptionalTimestampOrIso('dfeTransmittedAt') &&
+             isValidOptionalTimestampOrIso('dfeTransmissionDeadline') &&
+             isValidOptionalString('dfeCancellationEventId', 0, 160) &&
              isValidOptionalTimestampOrIso('updatedAt') &&
              isValidOptionalTimestampOrIso('createdAt');
     }

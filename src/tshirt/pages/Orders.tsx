@@ -739,7 +739,11 @@ function OrderCard({
           <div className="text-xs font-semibold text-slate-500">{order.paymentMethod}</div>
           <div className="text-lg font-extrabold text-slate-900">Total: {money(order.total)}</div>
         </div>
-        {order.balance > 0 && order.status !== 'cancelado' ? (
+        {order.status === 'cancelado' ? (
+          <span className="rounded-xl bg-rose-100 px-3 py-1 text-sm font-extrabold text-rose-800">
+            ✕ Cancelado
+          </span>
+        ) : order.balance > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`rounded-xl px-3 py-1.5 text-sm font-extrabold ${
@@ -1041,7 +1045,7 @@ function EditOrderModal({
         colorId: it.colorId,
         size: it.size,
         qty: Math.max(1, Math.floor(Number(it.qtyInput) || 1)),
-        unitPrice: toCents(it.priceInput),
+        unitPrice: Math.max(0, toCents(it.priceInput)),
         manualPrice: true,
         fromStock: it.fromStock,
         brandName: brandObj?.name || it.brandName,
@@ -1057,7 +1061,9 @@ function EditOrderModal({
           : (it.designCodeInput.trim().toUpperCase() || null),
         photoId: it.photoId || null,
         photoUrl: null,
-        placement: it.placement || null
+        placement: it.placement || null,
+        ...(it.isReadyMade ? { isReadyMade: true } : {}),
+        ...(it.readyMadeId ? { readyMadeId: it.readyMadeId } : {})
       };
     });
     const itemDesignNames = Array.from(
@@ -1065,7 +1071,7 @@ function EditOrderModal({
     );
     const firstItemCode = nextItems.find((i) => i.designCode)?.designCode || null;
     const subtotal = nextItems.reduce((sum, i) => sum + i.qty * i.unitPrice, 0);
-    const shipCents = toCents(shipping);
+    const shipCents = Math.max(0, toCents(shipping));
     const total = subtotal + shipCents;
     const depCents = Math.min(total, Math.max(0, toCents(deposit)));
 

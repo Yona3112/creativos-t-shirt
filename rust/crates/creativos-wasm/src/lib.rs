@@ -97,14 +97,16 @@ pub fn eval_fiscal_json(input: &str) -> Result<String, String> {
     let req: FiscalPayload =
         serde_json::from_str(input).map_err(|e| format!("JSON fiscal inválido: {e}"))?;
     let breakdown = compute_fiscal_breakdown(req.document_kind, &req.lines, req.discount);
-    let sar_status = req.sar_config.as_ref().map(|cfg| {
+    let sar_status = if let Some(cfg) = req.sar_config.as_ref() {
         let today = req
             .today_iso
             .as_deref()
             .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
-            .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 12, 24).unwrap());
-        inspect_sar_status(cfg, today)
-    });
+            .ok_or_else(|| "todayIso (YYYY-MM-DD) requerido cuando se envía sarConfig".to_string())?;
+        Some(inspect_sar_status(cfg, today))
+    } else {
+        None
+    };
     serde_json::to_string(&json!({
         "breakdown": breakdown,
         "sarStatus": sar_status,
@@ -236,5 +238,31 @@ mod tests {
         .unwrap();
         assert!(label.contains("^XA"));
         assert!(label.contains("BXF-5566"));
+    }
+
+    #[test]
+    fn deposito_classifies_as_transfer_not_card_and_sar_requires_today_iso() {
+        use creativos_core::caja_unica::{PaymentChannel, classify_payment_method};
+
+        assert_eq!(classify_payment_method(Some("Deposito")), PaymentChannel::Transfer);
+        assert_eq!(classify_payment_method(Some("Depósito BAC")), PaymentChannel::Transfer);
+        assert_eq!(classify_payment_method(Some("POS BAC")), PaymentChannel::Card);
+        assert_eq!(classify_payment_method(Some("Tarjeta Visa")), PaymentChannel::Card);
+        assert_eq!(classify_payment_method(Some("Efectivo")), PaymentChannel::Cash);
+
+        let missing_date = eval_fiscal_json(
+            r#"{
+                "documentKind": "FACTURA_SAR",
+                "lines": [],
+                "sarConfig": {
+                    "cai": "A1B2C3-D4E5F6-112233-445566-778899-01",
+                    "billingRangeStart": "000-001-01-00000001",
+                    "billingRangeEnd": "000-001-01-00001000",
+                    "billingDeadline": "2027-06-30",
+                    "currentInvoiceNumber": 10
+                }
+            }"#,
+        );
+        assert!(missing_date.is_err());
     }
 }

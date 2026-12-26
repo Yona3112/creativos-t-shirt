@@ -45,7 +45,13 @@ import { createInitialState } from '../src/tshirt/lib/seed';
 import { getState, replaceState, update } from '../src/tshirt/lib/store';
 import { dayKey } from '../src/tshirt/lib/time';
 import type { CartLine } from '../src/tshirt/lib/types';
-import { computeTShirtPeriodMetrics, isCgsSarMirrorSale } from '../src/lib/unifiedMetrics';
+import {
+  classifyPaymentMethod,
+  computeTShirtPeriodMetrics,
+  isCgsSarMirrorSale,
+  toHondurasDateKey
+} from '../src/lib/unifiedMetrics';
+import { escapeCsvCell, toCSV } from '../src/tshirt/lib/csv';
 import {
   ART_35B_GRAPHIC_LEGEND,
   buildSarDfeCancellationJson,
@@ -1103,6 +1109,116 @@ test('30. Ola 1 Seguridad y Dinero: escapeHtml/safeImgSrc bloquean XSS, RBAC res
   assert.equal(m.periodTotalCollected, 0);
   assert.equal(m.todaySold, 0);
 });
+
+test('31. Ola 2 Integridad: setStockAbsolute con snapshotBalances sin stock fantasma, remapeo en normalize, fechas HN y protección CSV', () => {
+  // 1. setStockAbsolute NO debe duplicar stock archivado (snapshotBalances)
+  const base = createInitialState();
+  base.snapshotBalances = { [KEY_M]: 20 };
+  base.movements = [];
+  replaceState(base);
+
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 20);
+  setStockAbsolute(KEY_M, 18);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 18);
+  setStockAbsolute(KEY_M, 25);
+  assert.equal(computeStock(getState()).stock.get(KEY_M), 25);
+
+  // 2. normalize() remapea llaves de snapshotBalances cuando se deduplican colores con el mismo nombre
+  const dup = createInitialState();
+  const dupColorId = 'c-bc-negro-dup';
+  dup.colors.push({
+    id: dupColorId,
+    brandId: BRAND_ID,
+    name: 'Negro',
+    hex: '#1A1A1C',
+    code: 'NEG',
+    updatedAt: 0
+  });
+  dup.snapshotBalances = {
+    [KEY_M]: 10,
+    [vkey(BRAND_ID, dupColorId, 'm')]: 7
+  };
+  const normalized = normalize(dup);
+  assert.equal(normalized.snapshotBalances?.[KEY_M], 17);
+  assert.equal(normalized.snapshotBalances?.[vkey(BRAND_ID, dupColorId, 'M')], undefined);
+
+  // 3. Fechas Honduras (UTC-6): conserva YYYY-MM-DD puro (gastos) y evita saltar ventas nocturnas al día siguiente
+  assert.equal(toHondurasDateKey('2026-12-26'), '2026-12-26');
+  // 8:30 PM hora Honduras del 26 dic 2026 = 02:30 UTC del 27 dic 2026
+  assert.equal(toHondurasDateKey('2026-12-27T02:30:00.000Z'), '2026-12-26');
+
+  // 4. Clasificación de pagos: "Deposito" es Transferencia y "POS BAC" es Tarjeta
+  assert.equal(classifyPaymentMethod('Deposito'), 'transfer');
+  assert.equal(classifyPaymentMethod('Depósito BAC'), 'transfer');
+  assert.equal(classifyPaymentMethod('POS BAC'), 'card');
+  assert.equal(classifyPaymentMethod('Tarjeta Visa'), 'card');
+
+  // 5. Protección contra CSV Formula Injection
+  assert.equal(escapeCsvCell('=CMD|\' /C calc\'!A0'), `"'=CMD|' /C calc'!A0"`.replace(/"/g, '') ? `'=CMD|' /C calc'!A0` : '');
+  assert.equal(escapeCsvCell('+SUM(A1:A5)'), `'+SUM(A1:A5)`);
+  assert.equal(escapeCsvCell('-10+20'), `'-10+20`);
+  assert.equal(escapeCsvCell('@IMPORTXML("http://evil")'), `"'@IMPORTXML(""http://evil"")"` );
+  assert.equal(escapeCsvCell(125.5), '125.5');
+  const csvOut = toCSV([['Cliente', 'Monto'], ['=HYPERLINK("http://evil")', 350]]);
+  assert.ok(csvOut.includes(`"'=HYPERLINK(""http://evil"")",350`));
+});
+
+test('32. Ola 2 Rust WASM recompilado: Deposito clasifica como transfer (no card) y sarConfig exige todayIso válido', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const wasmBytes = fs.readFileSync(path.resolve(process.cwd(), 'public', 'creativos_core.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exp = instance.exports as any;
+
+  const callWasmRaw = (fn: string, payload: unknown) => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const input = enc.encode(JSON.stringify(payload));
+    const ptr = exp.wasm_alloc(input.length);
+    try {
+      new Uint8Array(exp.memory.buffer, ptr, input.length).set(input);
+      const rc = exp[fn](ptr, input.length);
+      const outPtr = exp.wasm_last_ptr();
+      const outLen = exp.wasm_last_len();
+      return { rc, data: JSON.parse(dec.decode(new Uint8Array(exp.memory.buffer, outPtr, outLen))) };
+    } finally {
+      exp.wasm_dealloc(ptr, input.length);
+    }
+  };
+
+  // Caja Única: Deposito -> transfer, POS BAC -> card
+  const t = 1700000100000;
+  const caja = callWasmRaw('wasm_compute_caja_unica', {
+    posSales: [],
+    shirtOrders: [
+      { id: 'o1', createdAtMs: t, status: 'entregado', deleted: false, total: 50000, deposit: 50000, paymentMethod: 'Deposito' },
+      { id: 'o2', createdAtMs: t, status: 'entregado', deleted: false, total: 35000, deposit: 35000, paymentMethod: 'POS BAC' }
+    ],
+    window: { startMs: t - 1000 },
+    openingCash: 0,
+    cashExpenses: 0,
+    cashRefunds: 0
+  });
+  assert.equal(caja.rc, 0);
+  assert.equal(caja.data.tshirt.transfer, 50000);
+  assert.equal(caja.data.tshirt.card, 35000);
+
+  // sarConfig sin todayIso debe devolver error explícito (sin fecha hardcoded 2026-12-24)
+  const missingDate = callWasmRaw('wasm_compute_fiscal', {
+    documentKind: 'FACTURA_SAR',
+    lines: [],
+    sarConfig: {
+      cai: 'A1B2C3-D4E5F6-112233-445566-778899-0A',
+      billingRangeStart: '000-001-01-00000001',
+      billingRangeEnd: '000-001-01-00001000',
+      billingDeadline: '2027-06-30',
+      currentInvoiceNumber: 1
+    }
+  });
+  assert.equal(missingDate.rc, 1);
+  assert.ok(String(missingDate.data.error || '').includes('todayIso'));
+});
+
 
 
 

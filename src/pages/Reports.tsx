@@ -3,6 +3,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Sale, Product, Customer, Category, CreditAccount } from '../types';
 import { Card, StatCard, Button, Input, Badge } from '../components/UIComponents';
 import { db } from '../services/storageService';
+import { isCgsSarMirrorSale, todayIsoHonduras, toHondurasDateKey } from '../lib/unifiedMetrics';
+import { escapeCsvCell } from '../tshirt/lib/csv';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
     ResponsiveContainer, PieChart, Pie, Cell, LineChart,
@@ -17,18 +19,12 @@ interface ReportsProps {
     onRefresh?: () => void;
 }
 
-export const Reports: React.FC<ReportsProps> = ({ sales: allSales, products: allProducts, customers: allCustomers, categories: allCategories, onRefresh }) => {
-    // Helper para fechas locales
-    const getLocalDate = (date?: Date) => {
-        if (!date) return db.getLocalTodayISO();
-        // Since s.date is already shifted in DB, we treat it as UTC to extract the string
-        return date.toISOString().split('T')[0];
-    };
+export const Reports: React.FC<ReportsProps> = ({ sales: rawSales, products: allProducts, customers: allCustomers, categories: allCategories, onRefresh }) => {
+    const allSales = useMemo(() => (rawSales || []).filter((s) => !isCgsSarMirrorSale(s)), [rawSales]);
+    const getLocalDate = (date?: string | Date | number | null) => toHondurasDateKey(date);
 
-    const today = getLocalDate();
-    const firstDayMonth = new Date();
-    firstDayMonth.setDate(1);
-    const [startDate, setStartDate] = useState(getLocalDate(firstDayMonth));
+    const today = todayIsoHonduras();
+    const [startDate, setStartDate] = useState(`${today.slice(0, 8)}01`);
     const [endDate, setEndDate] = useState(today);
     const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'customers' | 'cashflow'>('overview');
     const [credits, setCredits] = useState<CreditAccount[]>([]);
@@ -45,7 +41,7 @@ export const Reports: React.FC<ReportsProps> = ({ sales: allSales, products: all
     // 1. FILTRADO DE VENTAS POR RANGO
     const filteredSales = useMemo(() => {
         return allSales.filter(s => {
-            const saleDate = getLocalDate(new Date(s.date));
+            const saleDate = getLocalDate(s.date);
             return saleDate >= startDate && saleDate <= endDate && s.status === 'active';
         });
     }, [allSales, startDate, endDate]);
@@ -104,17 +100,17 @@ export const Reports: React.FC<ReportsProps> = ({ sales: allSales, products: all
     // 3. DATOS PARA GRÁFICO DE TENDENCIA DIARIA
     const dailyTrendData = useMemo(() => {
         const data: Record<string, number> = {};
-        const start = new Date(startDate);
-        const end = new Date(endDate);
+        const start = new Date(`${startDate}T12:00:00Z`);
+        const end = new Date(`${endDate}T12:00:00Z`);
 
-        let curr = new Date(start);
+        const curr = new Date(start);
         while (curr <= end) {
-            data[getLocalDate(curr)] = 0;
-            curr.setDate(curr.getDate() + 1);
+            data[curr.toISOString().slice(0, 10)] = 0;
+            curr.setUTCDate(curr.getUTCDate() + 1);
         }
 
         filteredSales.forEach(s => {
-            const date = getLocalDate(new Date(s.date));
+            const date = getLocalDate(s.date);
             if (data[date] !== undefined) data[date] += s.total;
         });
 
@@ -190,11 +186,19 @@ export const Reports: React.FC<ReportsProps> = ({ sales: allSales, products: all
     const COLORS = ['#4F46E5', '#8B5CF6', '#10B981', '#F59E0B', '#EF4444', '#EC4899', '#06B6D4'];
 
     const downloadCSV = () => {
-        const headers = ["Producto", "Ventas (L)", "Costo (L)", "Utilidad (L)", "Margen (%)"];
-        const rows = productPerformance.map(p => `"${p.name}",${p.revenue.toFixed(2)},${p.cost.toFixed(2)},${p.profit.toFixed(2)},${p.margin.toFixed(1)}%`);
-        const csv = [headers.join(','), ...rows].join('\n');
-        const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement("a");
+        const headers = ['Producto', 'Ventas (L)', 'Costo (L)', 'Utilidad (L)', 'Margen (%)'];
+        const rows = productPerformance.map(p =>
+            [
+                escapeCsvCell(p.name),
+                escapeCsvCell(Number(p.revenue.toFixed(2))),
+                escapeCsvCell(Number(p.cost.toFixed(2))),
+                escapeCsvCell(Number(p.profit.toFixed(2))),
+                escapeCsvCell(`${p.margin.toFixed(1)}%`)
+            ].join(',')
+        );
+        const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+        const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+        const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
         link.download = `Reporte_Rentabilidad_${startDate}_${endDate}.csv`;
         link.click();
@@ -408,7 +412,7 @@ export const Reports: React.FC<ReportsProps> = ({ sales: allSales, products: all
                         // Calculate credit payments in date range
                         const creditPayments = credits.flatMap(c =>
                             (c.payments || []).filter(p => {
-                                const payDate = getLocalDate(new Date(p.date));
+                                const payDate = getLocalDate(p.date);
                                 return payDate >= startDate && payDate <= endDate;
                             }).map(p => ({ ...p, customerId: c.customerId }))
                         );

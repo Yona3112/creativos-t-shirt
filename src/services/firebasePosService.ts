@@ -73,7 +73,8 @@ const ALLOWED_FIELDS: Record<string, string[]> = {
     'originalQuoteId', 'fulfillmentStatus', 'shippingDetails', 'isOrder', 'deliveryDate',
     'deposit', 'balance', 'balancePaymentDate', 'balancePaymentMethod', 'balancePaid',
     'eventOccasion', 'eventDate', 'dedication', 'fulfillmentHistory', 'designAssets',
-    'updatedAt', 'createdAt'
+    'caee', 'dfeStatus', 'dfeConsultUrl', 'dfeTransmittedAt', 'dfeTransmissionDeadline',
+    'dfeCancellationEventId', 'updatedAt', 'createdAt'
   ],
   pos_products: [
     'id', 'code', 'name', 'description', 'categoryId', 'price', 'cost', 'stock',
@@ -82,13 +83,14 @@ const ALLOWED_FIELDS: Record<string, string[]> = {
   ],
   pos_categories: ['id', 'name', 'color', 'icon', 'defaultMinStock', 'active', 'updatedAt'],
   pos_customers: [
-    'id', 'name', 'rtn', 'phone', 'email', 'address', 'points', 'giftCoins',
-    'totalSpent', 'birthDate', 'notes', 'active', 'updatedAt'
+    'id', 'code', 'type', 'name', 'legalRepresentative', 'email', 'phone',
+    'dni', 'rtn', 'address', 'birthDate', 'points', 'level', 'giftCoins',
+    'totalSpent', 'active', 'updatedAt'
   ],
   pos_quotes: [
     'id', 'folio', 'date', 'items', 'subtotal', 'taxAmount', 'discount', 'total',
-    'customerId', 'customerName', 'userId', 'branchId', 'expirationDate', 'status',
-    'paymentDetails', 'pointsUsed', 'pointsMonetaryValue', 'documentType',
+    'cost', 'customerId', 'customerName', 'userId', 'branchId', 'expirationDate',
+    'status', 'paymentDetails', 'pointsUsed', 'pointsMonetaryValue', 'documentType',
     'originalQuoteId', 'fulfillmentStatus', 'shippingDetails', 'isOrder',
     'deliveryDate', 'deposit', 'balance', 'eventOccasion', 'eventDate', 'dedication',
     'createdAt', 'updatedAt'
@@ -99,10 +101,13 @@ const ALLOWED_FIELDS: Record<string, string[]> = {
     'updatedAt'
   ],
   pos_credit_notes: [
-    'id', 'folio', 'saleId', 'customerId', 'originalTotal', 'amount', 'usedAmount',
-    'remainingAmount', 'status', 'date', 'reason', 'userId', 'updatedAt'
+    'id', 'folio', 'saleId', 'customerId', 'originalTotal', 'remainingAmount',
+    'reason', 'date', 'status', 'refundMethod', 'updatedAt'
   ],
-  pos_expenses: ['id', 'date', 'amount', 'description', 'categoryId', 'paymentMethod', 'userId', 'branchId', 'updatedAt'],
+  pos_expenses: [
+    'id', 'date', 'description', 'amount', 'categoryId',
+    'paymentMethod', 'userId', 'branchId', 'active', 'created_at', 'updatedAt'
+  ],
   pos_cash_cuts: [
     'id', 'date', 'userId', 'branchId', 'totalSales', 'cashExpected', 'cashCounted',
     'difference', 'details', 'openingCash', 'cardTotal', 'transferTotal', 'creditTotal',
@@ -111,7 +116,7 @@ const ALLOWED_FIELDS: Record<string, string[]> = {
   pos_consumables: ['id', 'name', 'category', 'stock', 'minStock', 'cost', 'unit', 'active', 'updatedAt'],
   pos_suppliers: ['id', 'companyName', 'contactName', 'email', 'phone', 'rtn', 'address', 'active', 'updatedAt'],
   pos_promotions: [
-    'id', 'name', 'type', 'value', 'minPurchase', 'startDate', 'endDate', 'active',
+    'id', 'name', 'type', 'value', 'startDate', 'endDate', 'active',
     'productIds', 'categoryIds', 'updatedAt'
   ],
   pos_branches: ['id', 'name', 'address', 'phone', 'manager', 'active', 'updatedAt'],
@@ -120,20 +125,26 @@ const ALLOWED_FIELDS: Record<string, string[]> = {
     'reason', 'userId', 'referenceId', 'updatedAt'
   ],
   pos_price_history: ['id', 'productId', 'date', 'oldPrice', 'newPrice', 'oldCost', 'newCost', 'userId', 'updatedAt'],
-  pos_order_tracking: ['id', 'saleId', 'status', 'notes', 'userId', 'timestamp', 'updatedAt'],
-  pos_sale_attachments: ['id', 'sale_id', 'file_type', 'file_name', 'file_data', 'category', 'created_at', 'updatedAt'],
+  pos_order_tracking: ['id', 'sale_id', 'status', 'user_id', 'details', 'created_at', 'updatedAt'],
+  pos_sale_attachments: [
+    'id', 'sale_id', 'file_type', 'file_name', 'file_data', 'category',
+    'created_at', 'updatedAt', 'chunks', 'totalChunks', 'totalBytes', 'size',
+    'parentId', 'chunkIndex', 'data'
+  ],
   pos_audit_logs: ['id', 'date', 'userId', 'branchId', 'module', 'action', 'details', 'updatedAt'],
   pos_users: ['id', 'firebaseUid', 'legacyId', 'name', 'email', 'role', 'branchId', 'active', 'createdAt', 'updatedAt'],
   pos_staff_directory: ['id', 'name', 'role', 'branchId', 'active', 'updatedAt'],
   pos_settings: [
-    'id', 'name', 'rtn', 'address', 'phone', 'email', 'logo', 'cai',
-    'billingRangeStart', 'billingRangeEnd', 'billingDeadline', 'currentInvoiceNumber',
-    'currentTicketNumber', 'currentProductCode', 'currentQuoteNumber', 'printerSize',
-    'autoPrint', 'moneyPerPoint', 'pointValue', 'defaultCreditRate', 'defaultCreditTerm',
-    'themeColor', 'thanksMessage', 'warrantyPolicy', 'returnPolicy', 'whatsappTemplate',
-    'showFloatingWhatsapp', 'autoSync', 'lastCloudSync', 'lastCloudPush', 'lastBackupDate',
-    'barcodeWidth', 'barcodeHeight', 'showLogoOnBarcode', 'barcodeLogoSize',
-    'legalOwnerName', 'legalCity', 'darkMode', 'enableBeep', 'currentSeason', 'deviceId',
+    'id', 'name', 'rtn', 'address', 'phone', 'email', 'whatsappNumber',
+    'showFloatingWhatsapp', 'whatsappTemplate', 'cai', 'billingRangeStart',
+    'billingRangeEnd', 'billingDeadline', 'currentInvoiceNumber', 'currentTicketNumber',
+    'currentProductCode', 'currentQuoteNumber', 'printerSize', 'logo',
+    'moneyPerPoint', 'pointValue', 'defaultCreditRate', 'defaultCreditTerm',
+    'creditDueDateAlertDays', 'enableCreditAlerts', 'themeColor', 'autoSync',
+    'lastBackupDate', 'lastCloudSync', 'lastCloudPush', 'logoObjectFit',
+    'thanksMessage', 'warrantyPolicy', 'returnPolicy', 'barcodeWidth',
+    'barcodeHeight', 'showLogoOnBarcode', 'barcodeLogoSize', 'legalOwnerName',
+    'legalCity', 'darkMode', 'enableBeep', 'currentSeason', 'deviceId',
     'boxfulSandbox', 'updatedAt'
   ],
   pos_settings_private: PRIVATE_SETTINGS_FIELDS,
@@ -249,6 +260,13 @@ export class FirebasePosService {
       }
     }
     if (!clean.updatedAt) clean.updatedAt = db.getLocalNowISO();
+    if (col === POS_COLLECTIONS.customers) {
+      if (clean.type !== 'Natural' && clean.type !== 'Juridico') clean.type = 'Natural';
+      if (!clean.level || typeof clean.level !== 'string') clean.level = 'Bronce';
+      if (typeof clean.points !== 'number' || !Number.isFinite(clean.points) || clean.points < 0) {
+        clean.points = 0;
+      }
+    }
     if (col === POS_COLLECTIONS.settings) {
       clean.id = SETTINGS_MAIN_DOC_ID;
       delete clean.geminiApiKey;

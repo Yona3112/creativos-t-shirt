@@ -17,6 +17,7 @@ import { db, savePhoto } from '../lib/db';
 import {
   ensureWebPreviewUploaded,
   fetchSharedPhoto,
+  submitWebOrder,
   syncCatalogPhotosSmart,
   uploadPhotoNow
 } from '../lib/sync';
@@ -341,10 +342,12 @@ export default function Catalog3D() {
       brandName: brand?.name || 'Camisa',
       colors: finalColors,
       sizes: activeStoreSizes.length > 0 ? activeStoreSizes : settings.sizes,
-      priceNormal: settings.priceNormal || 30000,
+      priceNormal: normalPrice(settings, brand),
       priceCustom: settings.priceCustom || 35000,
-      priceWholesale: normalPrice(settings, brand),
-      wholesaleMin: 999999,
+      priceCompareAt: settings.priceCompareAt || 0,
+      enableWholesale: Boolean(settings.enableWholesale),
+      priceWholesale: settings.priceWholesale || 30000,
+      wholesaleMin: Math.max(2, Number(settings.wholesaleMin) || 3),
       photoId,
       placement,
       scale,
@@ -1813,7 +1816,7 @@ export function CustomerCatalogView({
     const rawOrderJson = JSON.stringify(webOrder);
     void savePhoto(WEB_ORDER_LATEST_KEY, rawOrderJson, 0);
     void savePhoto(`weborder_${orderId}`, rawOrderJson, 0);
-    void uploadPhotoNow(WEB_ORDER_LATEST_KEY, rawOrderJson);
+    void submitWebOrder(orderId, rawOrderJson);
     void uploadPhotoNow(`weborder_${orderId}`, rawOrderJson);
 
     const importUrl = `${location.origin}${location.pathname}#pedido=${orderId}`;

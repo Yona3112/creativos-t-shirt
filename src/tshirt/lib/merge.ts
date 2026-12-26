@@ -476,6 +476,18 @@ export function normalize(s: Partial<AppState> | null | undefined): AppState {
         : []
     }));
 
+  const remappedSnapshotBalances: Record<string, number> = {};
+  if (s.snapshotBalances && typeof s.snapshotBalances === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(s.snapshotBalances)) {
+      const val = Number(rawVal) || 0;
+      if (!val) continue;
+      const mappedKey = remapVKey(rawKey);
+      const bId = mappedKey.split('|')[0];
+      if (bId && !activeBrandIdSet.has(bId)) continue;
+      remappedSnapshotBalances[mappedKey] = (remappedSnapshotBalances[mappedKey] || 0) + val;
+    }
+  }
+
   return {
     version: 1,
     settings,
@@ -491,8 +503,8 @@ export function normalize(s: Partial<AppState> | null | undefined): AppState {
     catalogDesigns: cleanDesigns,
     readyMadeStock: rawReadyMade,
     stockEntries,
-    ...(s.snapshotBalances && Object.keys(s.snapshotBalances).length > 0
-      ? { snapshotBalances: { ...s.snapshotBalances } }
+    ...(Object.keys(remappedSnapshotBalances).length > 0
+      ? { snapshotBalances: remappedSnapshotBalances }
       : {}),
     ...(typeof s.lastArchivedAt === 'number' && s.lastArchivedAt > 0
       ? { lastArchivedAt: s.lastArchivedAt }

@@ -13,7 +13,15 @@ pub enum PaymentChannel {
 /// Classifies free-form Spanish payment method labels (`Efectivo`, `Tarjeta`, `Transferencia`, `BAC`, `POS`, etc.).
 pub fn classify_payment_method(raw: Option<&str>) -> PaymentChannel {
     let s = raw.unwrap_or("").trim().to_lowercase();
-    if s.contains("tarj") || s.contains("card") || s.contains("pos") || s.contains("visa") || s.contains("master") {
+    let has_pos_token = s
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| token == "pos");
+    if s.contains("tarj")
+        || s.contains("card")
+        || has_pos_token
+        || s.contains("visa")
+        || s.contains("master")
+    {
         PaymentChannel::Card
     } else if s.contains("transf")
         || s.contains("dep")

@@ -19,8 +19,9 @@ export function setStockAbsolute(key: string, target: number, reason: MovementRe
     const delta = t - current;
     if (!delta) return s;
 
-    // Preservar pedidos, lotes y ajustes de días anteriores; consolidar únicamente el neto de hoy
-    let otherSum = 0;
+    // Preservar saldo archivado (snapshotBalances), pedidos, lotes y ajustes de días anteriores; consolidar únicamente el neto de hoy
+    const snapBase = Number(s.snapshotBalances?.[key] || 0);
+    let otherSum = snapBase;
     let hadManualToday = false;
     const otherMovements: Movement[] = [];
     for (const m of s.movements) {
@@ -721,9 +722,10 @@ export function deleteOrder(id: string): void {
   const t = now();
   update((s) => {
     const target = s.orders.find((o) => o.id === id);
+    if (!target || target.deleted) return s;
     const hasReadyMadeFromOrder = (s.readyMadeStock || []).some((r) => r.orderId === id);
     const readyMadeStock =
-      target && target.status !== 'cancelado' && target.status !== 'borrador'
+      target.status !== 'cancelado' && target.status !== 'borrador'
         ? restoreReadyMadeItems(s.readyMadeStock || [], target, t)
         : s.readyMadeStock || [];
     return {
@@ -762,7 +764,7 @@ export function setOrderStatus(
   options?: { returnAsReadyMade?: boolean }
 ): string | null {
   const o = getState().orders.find((x) => x.id === id);
-  if (!o) return 'Pedido no encontrado';
+  if (!o || o.deleted) return 'Pedido no encontrado';
   if (o.status === 'cancelado') return 'El pedido está cancelado';
   if (o.status === 'borrador' && status !== 'borrador' && status !== 'cancelado') {
     const nameStr = (o.shipTo?.name || '').trim();

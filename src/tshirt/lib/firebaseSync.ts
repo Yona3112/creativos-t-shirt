@@ -9,6 +9,8 @@ import {
   documentId,
   query,
   where,
+  orderBy,
+  limit,
   getDocs,
   type Firestore,
   type Unsubscribe
@@ -835,6 +837,85 @@ export function subscribeLiveCatalogFirebase(
   }
 }
 
+/**
+ * Envía un pedido de la tienda pública (#tienda) a la cola dedicada `cgs_web_orders/{orderId}`
+ * (permitida para visitantes no autenticados por `firestore.rules`).
+ */
+export async function submitWebOrderFirebase(orderId: string, rawOrderJson: string): Promise<boolean> {
+  const cfg = getFirebaseConfig();
+  if (!cfg || !navigator.onLine) return false;
+  const cleanId = (orderId || '').trim();
+  if (!/^[A-Za-z0-9._-]{6,120}$/.test(cleanId)) return false;
+
+  // Garantizar que el payload cabe dentro del límite de 250,000 caracteres de firestore.rules
+  let payloadStr = rawOrderJson;
+  if (payloadStr.length > 240_000) {
+    try {
+      const parsed = JSON.parse(payloadStr);
+      parsed.designThumb = null;
+      if (Array.isArray(parsed.items)) {
+        parsed.items = parsed.items.map((it: any) => ({ ...it, designThumb: null }));
+      }
+      payloadStr = JSON.stringify(parsed);
+    } catch {
+      /* usar original si no se puede parsear */
+    }
+  }
+  if (payloadStr.length < 20 || payloadStr.length > 250_000) return false;
+
+  try {
+    const { fs } = getOrInitFirebase(cfg);
+    await setDoc(doc(fs, 'cgs_web_orders', cleanId), {
+      id: cleanId,
+      data: payloadStr,
+      createdAt: Math.trunc(Date.now())
+    });
+    return true;
+  } catch (err) {
+    console.warn('[firebase-sync] Error enviando pedido web a cgs_web_orders:', err);
+    return false;
+  }
+}
+
+/** Obtiene un pedido web específico desde `cgs_web_orders/{orderId}` (con fallback a `cgs_photos/weborder_{id}`). */
+export async function fetchWebOrderFirebase(orderId: string): Promise<string | null> {
+  const cfg = getFirebaseConfig();
+  const cleanId = (orderId || '').trim();
+  if (!cleanId) return null;
+  if (cfg && navigator.onLine) {
+    try {
+      const { fs } = getOrInitFirebase(cfg);
+      const snap = await getDoc(doc(fs, 'cgs_web_orders', cleanId));
+      if (snap.exists()) {
+        const raw = snap.data()?.data;
+        if (typeof raw === 'string' && raw.length > 0) return raw;
+      }
+    } catch (err) {
+      console.warn('[firebase-sync] fetchWebOrderFirebase error:', err);
+    }
+  }
+  return fetchSharedPhotoFirebase(`weborder_${cleanId}`);
+}
+
+/** Obtiene el pedido web más reciente de `cgs_web_orders` (con fallback a `weborder_latest`). */
+export async function fetchLatestWebOrderFirebase(): Promise<string | null> {
+  const cfg = getFirebaseConfig();
+  if (cfg && navigator.onLine) {
+    try {
+      const { fs } = getOrInitFirebase(cfg);
+      const q = query(collection(fs, 'cgs_web_orders'), orderBy('createdAt', 'desc'), limit(1));
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        const raw = snap.docs[0].data()?.data;
+        if (typeof raw === 'string' && raw.length > 0) return raw;
+      }
+    } catch (err) {
+      console.warn('[firebase-sync] fetchLatestWebOrderFirebase error:', err);
+    }
+  }
+  return fetchSharedPhotoFirebase(WEB_ORDER_LATEST_KEY);
+}
+
 /** Suscripción en tiempo real a pedidos que llegan desde la tienda pública (#tienda) */
 export function subscribeLatestWebOrderFirebase(
   onOrder: (order: import('./publicCatalog').CustomerWebOrderPayload) => void
@@ -843,12 +924,12 @@ export function subscribeLatestWebOrderFirebase(
   if (!cfg) return () => {};
   try {
     const { fs } = getOrInitFirebase(cfg);
-    const orderDoc = doc(fs, 'cgs_photos', WEB_ORDER_LATEST_KEY);
+    const q = query(collection(fs, 'cgs_web_orders'), orderBy('createdAt', 'desc'), limit(1));
     return onSnapshot(
-      orderDoc,
+      q,
       (snap) => {
-        if (!snap.exists()) return;
-        const d = snap.data();
+        if (snap.empty) return;
+        const d = snap.docs[0].data();
         const raw = d?.data as string | undefined;
         if (!raw) return;
         try {

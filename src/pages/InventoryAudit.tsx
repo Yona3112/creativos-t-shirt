@@ -324,31 +324,17 @@ export const InventoryAudit: React.FC<InventoryAuditProps> = ({ products, catego
         setIsSaving(true);
 
         try {
-            const currentUser = users[0] || { id: 'admin' };
+            const currentUserId = user?.id || users[0]?.id || 'admin';
 
             for (const item of itemsWithDifference) {
-                // Actualizar stock del producto
                 const updatedProduct = {
                     ...item.product,
                     stock: item.physicalCount!
                 };
 
-                await db.saveProduct(updatedProduct, currentUser.id);
-
-                // Registrar movimiento en el Kardex
-                const movement: InventoryMovement = {
-                    id: `audit_${Date.now()}_${item.product.id}`,
-                    productId: item.product.id,
-                    date: new Date().toISOString(),
-                    type: 'ADJUSTMENT',
-                    quantity: item.difference,
-                    previousStock: item.product.stock,
-                    newStock: item.physicalCount!,
-                    reason: `Ajuste por auditoría de inventario. Diferencia: ${item.difference > 0 ? '+' : ''}${item.difference}`,
-                    userId: currentUser.id
-                };
-
-                await db.saveInventoryMovement(movement);
+                await db.saveProduct(updatedProduct, currentUserId, {
+                    movementReason: `Ajuste por auditoría de inventario. Diferencia: ${item.difference > 0 ? '+' : ''}${item.difference}`
+                });
             }
 
             showToast(`Se ajustaron ${itemsWithDifference.length} productos correctamente.`, 'success');

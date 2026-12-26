@@ -723,7 +723,7 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
             {activeTab === 'kardex' && <InventoryHistory products={products} users={users} />}
             {activeTab === 'audit' && <InventoryAudit products={products} categories={categories} users={users} onUpdate={onUpdate} settings={settings} user={user} />}
             {activeTab === 'prices' && <PriceHistory products={products} users={users} />}
-            {activeTab === 'categories' && <Categories categories={categories} onUpdate={onUpdate} settings={{} as any} />}
+            {activeTab === 'categories' && <Categories categories={categories} onUpdate={onUpdate} settings={settings || ({} as any)} user={user} />}
             {activeTab === 'consumables' && <Consumables onUpdate={onUpdate} />}
             {activeTab === 'suppliers' && <Suppliers />}
 

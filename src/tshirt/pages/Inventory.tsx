@@ -75,6 +75,13 @@ export default function Inventory() {
     const inByKey = new Map<string, number>();
     const outByKey = new Map<string, number>();
 
+    if (state.snapshotBalances) {
+      for (const [k, qty] of Object.entries(state.snapshotBalances)) {
+        const n = Number(qty) || 0;
+        if (n !== 0) beforeByKey.set(k, (beforeByKey.get(k) || 0) + n);
+      }
+    }
+
     for (const m of state.movements) {
       if (m.at < dayStart) {
         beforeByKey.set(m.key, (beforeByKey.get(m.key) || 0) + m.delta);
@@ -88,7 +95,7 @@ export default function Inventory() {
     }
 
     return { beforeByKey, inByKey, outByKey };
-  }, [state.movements, entryDay]);
+  }, [state.movements, state.snapshotBalances, entryDay]);
 
   const [confirmVoidEntry, setConfirmVoidEntry] = useState<StockEntry | null>(null);
 

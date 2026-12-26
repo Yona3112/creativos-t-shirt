@@ -3,8 +3,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Sale, Expense, CompanySettings } from '../types';
 import { Card, Button, Input, Badge } from '../components/UIComponents';
 import { db } from '../services/storageService';
-import { isCgsSarMirrorSale } from '../lib/unifiedMetrics';
+import { isCgsSarMirrorSale, todayIsoHonduras, toHondurasDateKey } from '../lib/unifiedMetrics';
 import { computeFiscalWithRust } from '../lib/rustCoreBridge';
+import { escapeCsvCell } from '../tshirt/lib/csv';
 import {
     ACUERDO_739_2026_INFO,
     ART_35B_GRAPHIC_LEGEND,
@@ -31,12 +32,8 @@ export const SARBooks: React.FC = () => {
     const [expenses, setExpenses] = useState<Expense[]>([]);
     const [settings, setSettings] = useState<CompanySettings | null>(null);
     const [sarHealth, setSarHealth] = useState<SarHealthBanner | null>(null);
-    const [dateFrom, setDateFrom] = useState(() => {
-        const d = new Date();
-        d.setDate(1); // First day of month
-        return d.toISOString().split('T')[0];
-    });
-    const [dateTo, setDateTo] = useState(() => new Date().toISOString().split('T')[0]);
+    const [dateFrom, setDateFrom] = useState(() => `${todayIsoHonduras().slice(0, 8)}01`);
+    const [dateTo, setDateTo] = useState(() => todayIsoHonduras());
 
     useEffect(() => {
         const load = async () => {
@@ -45,7 +42,7 @@ export const SARBooks: React.FC = () => {
             setExpenses(e);
             setSettings(st);
 
-            const todayIso = new Date().toISOString().slice(0, 10);
+            const todayIso = todayIsoHonduras();
             const sarConfig = {
                 cai: st.cai || '',
                 billingRangeStart: st.billingRangeStart || '',
@@ -87,12 +84,10 @@ export const SARBooks: React.FC = () => {
         void load();
     }, []);
 
-    // Helper para fechas locales (evita fallos de zona horaria)
+    // Helper para fechas locales Honduras (UTC-6, preserva YYYY-MM-DD y evita saltos nocturnos)
     const getLocalDate = (dateStr: string) => {
         if (!dateStr) return '';
-        const date = new Date(dateStr);
-        const offset = date.getTimezoneOffset() * 60000;
-        return new Date(date.getTime() - offset).toISOString().split('T')[0];
+        return toHondurasDateKey(dateStr);
     };
 
     // Facturas fiscales SAR (incluyendo ANULADAS para que no existan saltos de correlativo ante auditoría SAR)
@@ -116,7 +111,8 @@ export const SARBooks: React.FC = () => {
 
     const filteredExpenses = useMemo(() => {
         return expenses.filter(e => {
-            return e.date >= dateFrom && e.date <= dateTo;
+            const expDate = getLocalDate(e.date);
+            return expDate >= dateFrom && expDate <= dateTo;
         }).sort((a, b) => a.date.localeCompare(b.date));
     }, [expenses, dateFrom, dateTo]);
 
@@ -125,7 +121,7 @@ export const SARBooks: React.FC = () => {
         const activeFiscal = filteredSales.filter(s => s.status === 'active');
         const cancelledFiscalCount = filteredSales.length - activeFiscal.length;
         const totalVentas = activeFiscal.reduce((acc, s) => acc + (s.total || 0), 0);
-        const totalISV = activeFiscal.reduce((acc, s) => acc + (s.taxAmount || 0), 0);
+        const totalISV = activeFiscal.reduce((acc, s) => acc + (s.taxAmount ?? 0), 0);
         const totalGastos = filteredExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
 
         const ventasNetas = Number((totalVentas - totalISV).toFixed(2));
@@ -144,49 +140,65 @@ export const SARBooks: React.FC = () => {
 
     const exportToCSV = async (type: 'ingresos' | 'gastos') => {
         const sCfg = settings || (await db.getSettings());
+        const row = (cells: (string | number | null | undefined)[]) => cells.map(escapeCsvCell).join(',') + '\r\n';
         let csv = '';
         let filename = '';
 
         // Add company header for SAR compliance
-        csv += `"EMPRESA:","${sCfg.name || 'Mi Empresa'}"\n`;
-        csv += `"RTN:","${sCfg.rtn || ''}"\n`;
-        csv += `"DIRECCIÓN:","${sCfg.address || ''}"\n`;
-        csv += `"PERÍODO:","${dateFrom} al ${dateTo}"\n`;
-        csv += `"GENERADO:","${new Date().toLocaleString()}"\n`;
-        csv += '\n';
+        csv += row(['EMPRESA:', sCfg.name || 'Mi Empresa']);
+        csv += row(['RTN:', sCfg.rtn || '']);
+        csv += row(['DIRECCIÓN:', sCfg.address || '']);
+        csv += row(['PERÍODO:', `${dateFrom} al ${dateTo}`]);
+        csv += row(['GENERADO:', new Date().toLocaleString('es-HN', { timeZone: 'America/Tegucigalpa' })]);
+        csv += '\r\n';
 
         if (type === 'ingresos') {
-            csv += '"LIBRO DIARIO DE INGRESOS - FORMATO SAR"\n\n';
-            csv += '"Fecha","N° Factura","Estado","Origen","CAI","Cliente","Subtotal (sin ISV)","ISV 15%","Total"\n';
+            csv += row(['LIBRO DIARIO DE INGRESOS - FORMATO SAR']) + '\r\n';
+            csv += row(['Fecha', 'N° Factura', 'Estado', 'Origen', 'CAI', 'CAEE (DFE)', 'Cliente', 'Subtotal (sin ISV)', 'ISV 15%', 'Total']);
 
             filteredSales.forEach(s => {
                 const isCancelled = s.status === 'cancelled';
-                const subtotal = isCancelled ? 0 : (s.subtotal || (s.total / 1.15));
-                const isv = isCancelled ? 0 : (s.taxAmount || (s.total - subtotal));
-                const totalVal = isCancelled ? 0 : (s.total || 0);
+                const totalVal = isCancelled ? 0 : (s.total ?? 0);
+                const subtotal = isCancelled
+                    ? 0
+                    : (typeof s.subtotal === 'number' ? s.subtotal : Number((totalVal / 1.15).toFixed(2)));
+                const isv = isCancelled
+                    ? 0
+                    : (typeof s.taxAmount === 'number' ? s.taxAmount : Number((totalVal - subtotal).toFixed(2)));
                 const origin = isCgsSarMirrorSale(s) ? 'Camisas 3D' : 'Gift POS';
-                csv += `"${getLocalDate(s.date)}","${s.folio || s.invoiceNumber || s.id.slice(-8)}","${isCancelled ? 'ANULADA' : 'VIGENTE'}","${origin}","${s.cai || sCfg.cai || ''}","${isCancelled ? 'ANULADA' : (s.customerName || 'Consumidor Final')}","${subtotal.toFixed(2)}","${isv.toFixed(2)}","${totalVal.toFixed(2)}"\n`;
+                csv += row([
+                    getLocalDate(s.date),
+                    s.folio || s.invoiceNumber || s.id.slice(-8),
+                    isCancelled ? 'ANULADA' : 'VIGENTE',
+                    origin,
+                    s.cai || sCfg.cai || '',
+                    s.caee || '',
+                    isCancelled ? 'ANULADA' : (s.customerName || 'Consumidor Final'),
+                    subtotal.toFixed(2),
+                    isv.toFixed(2),
+                    totalVal.toFixed(2)
+                ]);
             });
 
             // Add totals row
-            csv += '\n';
-            csv += `"","","","","","TOTALES VIGENTES:","${totals.ventasNetas.toFixed(2)}","${totals.totalISV.toFixed(2)}","${totals.totalVentas.toFixed(2)}"\n`;
-            csv += '\n';
-            csv += `"Facturas Vigentes:","${totals.activeCount}"\n`;
-            csv += `"Facturas Anuladas:","${totals.cancelledFiscalCount}"\n`;
+            csv += '\r\n';
+            csv += row(['', '', '', '', '', '', 'TOTALES VIGENTES:', totals.ventasNetas.toFixed(2), totals.totalISV.toFixed(2), totals.totalVentas.toFixed(2)]);
+            csv += '\r\n';
+            csv += row(['Facturas Vigentes:', totals.activeCount]);
+            csv += row(['Facturas Anuladas:', totals.cancelledFiscalCount]);
 
             filename = `Libro_Ingresos_SAR_${dateFrom}_${dateTo}.csv`;
         } else {
-            csv += '"LIBRO DIARIO DE GASTOS Y EGRESOS"\n\n';
-            csv += '"Fecha","Categoría","Descripción","Método de Pago","Monto"\n';
+            csv += row(['LIBRO DIARIO DE GASTOS Y EGRESOS']) + '\r\n';
+            csv += row(['Fecha', 'Categoría', 'Descripción', 'Método de Pago', 'Monto']);
 
             filteredExpenses.forEach(e => {
-                csv += `"${e.date}","${e.categoryId}","${e.description}","${e.paymentMethod}","${e.amount.toFixed(2)}"\n`;
+                csv += row([getLocalDate(e.date), e.categoryId, e.description, e.paymentMethod, e.amount.toFixed(2)]);
             });
 
-            csv += '\n';
-            csv += `"","","","TOTAL GASTOS:","${totals.totalGastos.toFixed(2)}"\n`;
-            csv += `"Total Registros:","${filteredExpenses.length}"\n`;
+            csv += '\r\n';
+            csv += row(['', '', '', 'TOTAL GASTOS:', totals.totalGastos.toFixed(2)]);
+            csv += row(['Total Registros:', filteredExpenses.length]);
 
             filename = `Libro_Gastos_SAR_${dateFrom}_${dateTo}.csv`;
         }

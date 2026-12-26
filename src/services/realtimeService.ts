@@ -1,4 +1,4 @@
-import { collection, doc, limit, onSnapshot, query, setDoc } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, setDoc } from 'firebase/firestore';
 import { FirebasePosService, POS_COLLECTIONS } from './firebasePosService';
 import { db, db_engine } from './storageService';
 import { FulfillmentStatus } from '../types';
@@ -47,7 +47,7 @@ export async function subscribeToRealtime(): Promise<void> {
 
   const watch = (colName: string, key: string, dexieTable: any, maxDocs = 250) => {
     let firstSnap = true;
-    const q = query(collection(client.fs, colName), limit(maxDocs));
+    const q = query(collection(client.fs, colName), orderBy('updatedAt', 'desc'), limit(maxDocs));
     const u = onSnapshot(
       q,
       async (snap) => {

@@ -53,17 +53,13 @@ const CustomTooltip = ({ active, payload, label }: any) => {
     return null;
 };
 
-import { isCgsSarMirrorSale } from '../lib/unifiedMetrics';
+import { isCgsSarMirrorSale, todayIsoHonduras, toHondurasDateKey } from '../lib/unifiedMetrics';
 
 export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales, credits, customers, consumables, expenses, onNavigate }) => {
   const sales = React.useMemo(() => (rawSales || []).filter((s) => !isCgsSarMirrorSale(s)), [rawSales]);
-    // Helper for Local Date (Fix UTC Bug)
-    const getLocalDate = (d: Date = new Date()) => {
-        const offset = d.getTimezoneOffset() * 60000;
-        return new Date(d.getTime() - offset).toISOString().split('T')[0];
-    };
+    const getLocalDate = (d?: string | Date | number | null) => toHondurasDateKey(d);
 
-    const today = getLocalDate();
+    const today = todayIsoHonduras();
     const currentMonthPrefix = today.substring(0, 7);
 
     // Print Modal State
@@ -93,18 +89,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
         // --- NEW REVENUE-BASED LOGIC ---
         // 1. Initial deposits from sales created today
         const initialDepositsToday = (sales || [])
-            .filter(s => getLocalDate(new Date(s.date)) === today && s.status === 'active')
+            .filter(s => getLocalDate(s.date) === today && s.status === 'active')
             .reduce((acc, s) => acc + (s.deposit || 0), 0);
 
         // 2. Balance payments for orders completed today
         const balancePaymentsToday = (sales || [])
-            .filter(s => s.balancePaymentDate && getLocalDate(new Date(s.balancePaymentDate)) === today && s.status === 'active')
+            .filter(s => s.balancePaymentDate && getLocalDate(s.balancePaymentDate) === today && s.status === 'active')
             .reduce((acc, s) => acc + (s.balancePaid || 0), 0);
 
         // 3. Payments on credit accounts received today
         const creditPaymentsToday = (credits || []).reduce((acc, credit) => {
             const paymentsToday = (credit.payments || [])
-                .filter(p => getLocalDate(new Date(p.date)) === today)
+                .filter(p => getLocalDate(p.date) === today)
                 .reduce((pAcc, p) => pAcc + p.amount, 0);
             return acc + paymentsToday;
         }, 0);
@@ -128,15 +124,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
         // Credits Logic
         const totalReceivable = (credits || []).filter(c => c.status !== 'cancelled' && c.status !== 'paid').reduce((acc, c) => acc + ((c.totalAmount || 0) - (c.paidAmount || 0)), 0);
 
-        // Feature 5: Real Profit Today
+        // Feature 5: Real Profit Today (preserva YYYY-MM-DD en hora de Honduras sin desplazar -1 día)
         const expensesToday = (expenses || [])
-            .filter(e => getLocalDate(new Date(e.date)) === today)
+            .filter(e => getLocalDate(e.date) === today)
             .reduce((acc, e) => acc + (e.amount || 0), 0);
 
         // Bruta profit today (Sale Revenue - Item Cost)
         const profitBrutaToday = (sales || [])
-            .filter(s => getLocalDate(new Date(s.date)) === today && s.status === 'active')
-            .reduce((acc, s) => acc + ((s.total || 0) - (s.cost || 0)), 0);
+            .filter(s => getLocalDate(s.date) === today && s.status === 'active')
+            .reduce((acc, s) => {
+                const saleCost =
+                    typeof s.cost === 'number'
+                        ? s.cost
+                        : (s.items || []).reduce((sum, item) => sum + ((item.cost || 0) * (item.quantity || 0)), 0);
+                return acc + ((s.total || 0) - saleCost);
+            }, 0);
 
         return {
             totalSalesToday,
@@ -157,25 +159,22 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
 
     // Chart Data: Last 7 Days Sales Trend
     const salesData = useMemo(() => {
-        const last7Days = Array.from({ length: 7 }, (_, i) => {
-            const d = new Date();
-            d.setDate(d.getDate() - i);
-            return getLocalDate(d);
-        }).reverse();
+        const nowMs = Date.now();
+        const last7Days = Array.from({ length: 7 }, (_, i) => todayIsoHonduras(nowMs - i * 86400000)).reverse();
 
         return last7Days.map(dateStr => {
             // Revenue breakdown for this specific day
             const initialDeposits = (sales || [])
-                .filter(s => getLocalDate(new Date(s.date)) === dateStr && s.status === 'active')
+                .filter(s => getLocalDate(s.date) === dateStr && s.status === 'active')
                 .reduce((acc, s) => acc + (s.deposit || 0), 0);
 
             const balancePayments = (sales || [])
-                .filter(s => s.balancePaymentDate && getLocalDate(new Date(s.balancePaymentDate)) === dateStr && s.status === 'active')
+                .filter(s => s.balancePaymentDate && getLocalDate(s.balancePaymentDate) === dateStr && s.status === 'active')
                 .reduce((acc, s) => acc + (s.balancePaid || 0), 0);
 
             const creditPayments = (credits || []).reduce((acc, credit) => {
                 const dayPayments = (credit.payments || [])
-                    .filter(p => getLocalDate(new Date(p.date)) === dateStr)
+                    .filter(p => getLocalDate(p.date) === dateStr)
                     .reduce((pAcc, p) => pAcc + p.amount, 0);
                 return acc + dayPayments;
             }, 0);
@@ -187,7 +186,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
             // proportional to the amount collected today.
 
             // 1. Cost from newly created sales today (proportional to deposit/total)
-            const salesCreatedToday = (sales || []).filter(s => getLocalDate(new Date(s.date)) === dateStr && s.status === 'active');
+            const salesCreatedToday = (sales || []).filter(s => getLocalDate(s.date) === dateStr && s.status === 'active');
             const proportionalCostNewSales = salesCreatedToday.reduce((acc, s) => {
                 const totalOrderCost = (s.items || []).reduce((sum, item) => sum + ((item.cost || 0) * item.quantity), 0);
                 const paymentRatio = s.total > 0 ? (s.deposit || 0) / s.total : 1;
@@ -195,7 +194,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
             }, 0);
 
             // 2. Cost from balances paid today
-            const salesBalancedToday = (sales || []).filter(s => s.balancePaymentDate && getLocalDate(new Date(s.balancePaymentDate)) === dateStr && s.status === 'active');
+            const salesBalancedToday = (sales || []).filter(s => s.balancePaymentDate && getLocalDate(s.balancePaymentDate) === dateStr && s.status === 'active');
             const proportionalCostBalances = salesBalancedToday.reduce((acc, s) => {
                 const totalOrderCost = (s.items || []).reduce((sum, item) => sum + ((item.cost || 0) * item.quantity), 0);
                 const paymentRatio = s.total > 0 ? (s.balancePaid || 0) / s.total : 0;
@@ -206,13 +205,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
             // Note: We need to find the original sale to get the cost
             const creditPaymentsCost = (credits || []).reduce((acc, credit) => {
                 const dayAmount = (credit.payments || [])
-                    .filter(p => getLocalDate(new Date(p.date)) === dateStr)
+                    .filter(p => getLocalDate(p.date) === dateStr)
                     .reduce((pAcc, p) => pAcc + p.amount, 0);
 
                 if (dayAmount <= 0) return acc;
 
                 // Find the original sale associated with this credit
-                const originalSale = sales.find(s => s.id === credit.saleId);
+                const originalSale = sales.find(s => s.id === credit.saleId || s.folio === credit.saleId);
                 if (!originalSale) return acc;
                 const totalOrderCost = (originalSale.items || []).reduce((sum, item) => sum + ((item.cost || 0) * item.quantity), 0);
                 const paymentRatio = credit.totalAmount > 0 ? dayAmount / credit.totalAmount : 0;
@@ -221,7 +220,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
 
             const totalCost = proportionalCostNewSales + proportionalCostBalances + creditPaymentsCost;
             const dayExpenses = (expenses || [])
-                .filter(e => getLocalDate(new Date(e.date)) === dateStr)
+                .filter(e => getLocalDate(e.date) === dateStr)
                 .reduce((acc, e) => acc + (e.amount || 0), 0);
 
             return {

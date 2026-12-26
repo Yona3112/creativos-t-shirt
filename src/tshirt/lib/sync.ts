@@ -11,6 +11,9 @@ import {
   fetchWebPreviewsBatchFirebase,
   ensureWebPreviewUploadedFirebase,
   syncCatalogPhotosSmartFirebase,
+  submitWebOrderFirebase,
+  fetchWebOrderFirebase,
+  fetchLatestWebOrderFirebase,
   type FirebaseConfig
 } from './firebaseSync';
 
@@ -415,4 +418,31 @@ export async function syncCatalogPhotosSmart(
     return syncCatalogPhotosSmartFirebase(entries);
   }
   return { uploadedOriginals: 0, uploadedPreviews: 0 };
+}
+
+export async function submitWebOrder(orderId: string, rawOrderJson: string): Promise<boolean> {
+  if (getFirebaseConfig()) {
+    const ok = await submitWebOrderFirebase(orderId, rawOrderJson);
+    if (ok) return true;
+  }
+  try {
+    await uploadPhotoNow(`weborder_${orderId}`, rawOrderJson);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchWebOrder(orderId: string): Promise<string | null> {
+  if (getFirebaseConfig()) {
+    return fetchWebOrderFirebase(orderId);
+  }
+  return fetchSharedPhoto(`weborder_${orderId}`);
+}
+
+export async function fetchLatestWebOrder(): Promise<string | null> {
+  if (getFirebaseConfig()) {
+    return fetchLatestWebOrderFirebase();
+  }
+  return fetchSharedPhoto(WEB_ORDER_LATEST_KEY);
 }

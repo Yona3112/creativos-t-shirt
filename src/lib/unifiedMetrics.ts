@@ -15,6 +15,26 @@ export function todayIsoHonduras(ms = Date.now()): string {
   return new Date(safe - 6 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+/**
+ * Normaliza fechas (ISO completo, timestamp, Date o YYYY-MM-DD puro) a clave diaria Honduras (UTC-6).
+ * Preserva cadenas `YYYY-MM-DD` (como gastos) sin desplazarlas un día hacia atrás por medianoche UTC.
+ */
+export function toHondurasDateKey(input?: string | Date | number | null): string {
+  if (input === undefined || input === null || input === '') return todayIsoHonduras();
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms)) return todayIsoHonduras(ms);
+    return trimmed.slice(0, 10);
+  }
+  if (input instanceof Date) {
+    const ms = input.getTime();
+    return Number.isFinite(ms) ? todayIsoHonduras(ms) : todayIsoHonduras();
+  }
+  return todayIsoHonduras(input);
+}
+
 export function normalizePhone8(raw: string | undefined | null): string {
   const digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
@@ -26,7 +46,22 @@ export function classifyPaymentMethod(raw: string | undefined | null): 'pendingS
   const s = String(raw || '').trim().toLowerCase();
   if (s.includes('pendiente')) return 'pendingStore';
   if (s.includes('efectivo') || s === 'cash') return 'cash';
-  if (s.includes('tarjeta') || s.includes('card') || s.includes('pos')) return 'card';
+  const hasPosToken = /(^|[^a-z0-9])pos([^a-z0-9]|$)/.test(s);
+  if (s.includes('tarj') || s.includes('card') || hasPosToken || s.includes('visa') || s.includes('master')) {
+    return 'card';
+  }
+  if (
+    s.includes('transf') ||
+    s.includes('dep') ||
+    s.includes('bac') ||
+    s.includes('ficohsa') ||
+    s.includes('atlant') ||
+    s.includes('banpais') ||
+    s.includes('occidente') ||
+    s.includes('tigo')
+  ) {
+    return 'transfer';
+  }
   return 'transfer';
 }
 

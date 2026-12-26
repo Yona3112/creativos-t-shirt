@@ -376,9 +376,9 @@ export class StorageService {
 
   async saveSettings(settings: CompanySettings) {
     settings.updatedAt = this.getLocalNowISO();
-    await db_engine.settings.put({ id: 'main', ...settings });
-    // Redundant immediate push removed to favor centralized sync
-    // this.pushToCloud('settings', settings);
+    const record = { id: 'main', ...settings };
+    await db_engine.settings.put(record);
+    this.pushToCloud('settings', record);
   }
 
   /**
@@ -498,7 +498,11 @@ export class StorageService {
     return products.filter(p => p.active === true);
   }
 
-  async saveProduct(product: Product, userId: string = 'system') {
+  async saveProduct(
+    product: Product,
+    userId: string = 'system',
+    options?: { skipStockMovement?: boolean; movementReason?: string }
+  ) {
     if (!product.id) product.id = Date.now().toString();
     if (product.active === undefined) product.active = true;
 
@@ -515,31 +519,33 @@ export class StorageService {
     const existing = await db_engine.products.get(product.id);
 
     // Tracking de Stock
-    if (existing && existing.stock !== product.stock) {
-      await this.recordMovement({
-        productId: product.id,
-        type: 'ADJUSTMENT',
-        quantity: product.stock - existing.stock,
-        previousStock: existing.stock,
-        newStock: product.stock,
-        reason: 'Ajuste manual de inventario',
-        userId
-      });
-    } else if (!existing) {
-      await this.recordMovement({
-        productId: product.id,
-        type: 'PURCHASE',
-        quantity: product.stock,
-        previousStock: 0,
-        newStock: product.stock,
-        reason: 'Creación inicial de producto',
-        userId
-      });
+    if (!options?.skipStockMovement) {
+      if (existing && existing.stock !== product.stock) {
+        await this.recordMovement({
+          productId: product.id,
+          type: 'ADJUSTMENT',
+          quantity: product.stock - existing.stock,
+          previousStock: existing.stock,
+          newStock: product.stock,
+          reason: options?.movementReason || 'Ajuste manual de inventario',
+          userId
+        });
+      } else if (!existing) {
+        await this.recordMovement({
+          productId: product.id,
+          type: 'PURCHASE',
+          quantity: product.stock,
+          previousStock: 0,
+          newStock: product.stock,
+          reason: options?.movementReason || 'Creación inicial de producto',
+          userId
+        });
+      }
     }
 
     // NEW: Tracking de Precio y Costo
     if (existing && (existing.price !== product.price || existing.cost !== product.cost)) {
-      await db_engine.priceHistory.add({
+      const priceEntry = {
         id: Date.now().toString() + Math.random().toString(36).substring(2, 5),
         productId: product.id,
         oldPrice: existing.price,
@@ -548,7 +554,9 @@ export class StorageService {
         newCost: product.cost,
         date: this.getLocalNowISO(),
         userId
-      });
+      };
+      await db_engine.priceHistory.add(priceEntry);
+      this.pushToCloud('price_history', priceEntry, 'INSERT');
       await this.saveLog('inventory', 'CHANGE_PRICE', `Precio de "${product.name}" cambiado de L${existing.price} a L${product.price}.`);
     }
 
@@ -566,8 +574,7 @@ export class StorageService {
       p.updatedAt = this.getLocalNowISO();
       await db_engine.products.put(p);
       await this.saveLog('inventory', 'DELETE_PRODUCT', `Producto "${p.name}" (${p.code}) eliminado.`);
-      // Redundant immediate push removed
-      // this.pushToCloud('products', p);
+      this.pushToCloud('products', p);
     }
   }
 
@@ -598,6 +605,7 @@ export class StorageService {
         // CRITICAL: Update the product's updatedAt timestamp so sync knows local is newer
         p.updatedAt = this.getLocalNowISO();
         await db_engine.products.put(p);
+        this.pushToCloud('products', p);
         await this.recordMovement({
           productId: item.id,
           type,
@@ -613,19 +621,22 @@ export class StorageService {
   }
 
   private async recordMovement(move: Omit<InventoryMovement, 'id' | 'date'>) {
-    await db_engine.inventoryHistory.add({
+    const nowIso = this.getLocalNowISO();
+    const record: InventoryMovement = {
       ...move,
       id: Date.now().toString() + Math.random().toString(36).substring(2, 7),
-      date: this.getLocalNowISO(),
-      updatedAt: this.getLocalNowISO()
-    });
+      date: nowIso,
+      updatedAt: nowIso
+    };
+    await db_engine.inventoryHistory.add(record);
+    this.pushToCloud('inventory_history', record, 'INSERT');
   }
 
   // Método público para guardar movimientos de inventario (usado por auditorías)
   async saveInventoryMovement(movement: InventoryMovement) {
-    await db_engine.inventoryHistory.add(movement);
-    // Redundant immediate push removed
-    // this.pushToCloud('inventory_history', movement);
+    const record = { ...movement, updatedAt: movement.updatedAt || this.getLocalNowISO() };
+    await db_engine.inventoryHistory.add(record);
+    this.pushToCloud('inventory_history', record, 'INSERT');
   }
 
   async getInventoryHistory(productId?: string): Promise<InventoryMovement[]> {
@@ -1291,8 +1302,7 @@ export class StorageService {
     if (s.active === undefined) s.active = true;
     s.updatedAt = this.getLocalNowISO();
     await db_engine.suppliers.put(s);
-    // Redundant immediate push removed
-    // this.pushToCloud('suppliers', s);
+    this.pushToCloud('suppliers', s);
   }
   async deleteSupplier(id: string) {
     const s = await db_engine.suppliers.get(id);
@@ -1312,8 +1322,7 @@ export class StorageService {
     if (c.active === undefined) c.active = true;
     c.updatedAt = this.getLocalNowISO();
     await db_engine.consumables.put(c);
-    // Redundant immediate push removed
-    // this.pushToCloud('consumables', c);
+    this.pushToCloud('consumables', c);
   }
   async deleteConsumable(id: string) {
     const c = await db_engine.consumables.get(id);
@@ -1329,8 +1338,7 @@ export class StorageService {
     if (!p.id) p.id = Date.now().toString();
     p.updatedAt = this.getLocalNowISO();
     await db_engine.promotions.put(p);
-    // Redundant immediate push removed
-    // this.pushToCloud('promotions', p);
+    this.pushToCloud('promotions', p);
   }
   async deletePromotion(id: string) {
     const p = await db_engine.promotions.get(id);
@@ -1357,8 +1365,7 @@ export class StorageService {
     }
     u.updatedAt = this.getLocalNowISO();
     await db_engine.users.put(u);
-    // Redundant immediate push removed
-    // this.pushToCloud('users', u);
+    this.pushToCloud('users', u);
   }
   async deleteUser(id: string) {
     const u = await db_engine.users.get(id);
@@ -1377,8 +1384,7 @@ export class StorageService {
     if (!b.id) b.id = Date.now().toString();
     b.updatedAt = this.getLocalNowISO();
     await db_engine.branches.put(b);
-    // Redundant immediate push removed
-    // this.pushToCloud('branches', b);
+    this.pushToCloud('branches', b);
   }
   async getQuotes() {
     const quotes = await db_engine.quotes.toArray();
@@ -1389,8 +1395,7 @@ export class StorageService {
     if (!q.id) q.id = Date.now().toString();
     q.updatedAt = this.getLocalNowISO();
     await db_engine.quotes.put(q);
-    // Redundant immediate push removed
-    // this.pushToCloud('quotes', q);
+    this.pushToCloud('quotes', q);
   }
   async getCreditNotes() { return await db_engine.creditNotes.toArray(); }
 
@@ -2164,8 +2169,7 @@ export class StorageService {
       exp.date = date;
       exp.updatedAt = this.getLocalNowISO();
       await db_engine.expenses.put(exp);
-      // Redundant immediate push removed
-      // this.pushToCloud('expenses', exp);
+      this.pushToCloud('expenses', exp);
     }
   }
 
@@ -2174,7 +2178,10 @@ export class StorageService {
     const dfeCfg = getSarDfeConfig();
     const isFiscal = sale.documentType === 'FACTURA';
     const isOrder = sale.isOrder && (sale.balance || 0) > 0;
-    const isElectronicDfe = isFiscal && (Boolean(sale.caee) || dfeCfg.mode !== 'CAI_VIGENTE');
+    const isElectronicDfe =
+      isFiscal &&
+      (Boolean(sale.caee) ||
+        (Boolean(sale.dfeStatus) && sale.dfeStatus !== 'NOT_APPLICABLE'));
     const resolvedCaee = isElectronicDfe
       ? sale.caee || generatePreviewCaee(settings.rtn || '', sale.folio || sale.id, sale.date || new Date().toISOString())
       : '';

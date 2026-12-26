@@ -6,7 +6,7 @@ import { money } from '../lib/money';
 import { uid, folioLabel } from '../lib/ids';
 import { compressImage, applyBackgroundRemoval, removeBackgroundWithAI, upscaleImageTo4K, isJpgFile } from '../lib/image';
 import { savePhoto } from '../lib/db';
-import { fetchSharedPhoto } from '../lib/sync';
+import { fetchLatestWebOrder, fetchSharedPhoto, fetchWebOrder } from '../lib/sync';
 import { addressOneLine, createOrder, deleteColor, quickCustomer, reconcileBackorderStock, saveCustomer, updateColor } from '../lib/actions';
 import { ColorDot, Modal, MoneyInput, PhotoViewer, Stepper, toast } from '../components/ui';
 import { InteractiveShirt3D, type DecalPlacement } from '../components/Shirt';
@@ -15,7 +15,7 @@ import { WorkshopPdfModal } from '../components/WorkshopPdfModal';
 import { fillTemplate, whatsappUrl } from '../lib/whatsapp';
 import { useCatalogDesigns } from '../lib/catalogDesigns';
 import { sanitizeWebOrder } from '../lib/publicCatalog';
-import { WEB_ORDER_LATEST_KEY, readWebOrderImportHash, type CustomerWebOrderPayload } from './Catalog3D';
+import { readWebOrderImportHash, type CustomerWebOrderPayload } from './Catalog3D';
 
 function cleanHnPhoneDigits(raw: string): string {
   const digits = (raw || '').replace(/\D/g, '');
@@ -802,8 +802,8 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       const hashOrderId = readWebOrderImportHash();
       if (hashOrderId) {
         const raw =
-          (await fetchSharedPhoto(`weborder_${hashOrderId}`)) ||
-          (await fetchSharedPhoto(WEB_ORDER_LATEST_KEY));
+          (await fetchWebOrder(hashOrderId)) ||
+          (await fetchLatestWebOrder());
         if (!cancelled && raw) {
           try {
             const parsed = sanitizeWebOrder(JSON.parse(raw));
@@ -819,7 +819,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       }
 
       // Verificar si hay un pedido reciente desde la Tienda 3D aún no importado
-      const latestRaw = await fetchSharedPhoto(WEB_ORDER_LATEST_KEY);
+      const latestRaw = await fetchLatestWebOrder();
       if (!cancelled && latestRaw) {
         try {
           const parsed = sanitizeWebOrder(JSON.parse(latestRaw));
