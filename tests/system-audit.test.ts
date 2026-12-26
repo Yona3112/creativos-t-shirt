@@ -1,5 +1,8 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeHtml, safeImgSrc, safeCssColor, jsString } from '../src/lib/html';
+import { canAccessPage, getDefaultPageForRole } from '../src/lib/permissions';
+import { UserRole } from '../src/types';
 
 import {
   addCatalogDesign,
@@ -1050,6 +1053,57 @@ test('29. SAR Acuerdo 739-2026 genera JSON DFE (CAEE, moneda Lempira, leyenda Ar
   assert.equal(diag.systemTotalCount, 4);
   assert.equal(diag.businessReadyCount, 3); // falta solo Firma Electrónica Avanzada
 });
+
+test('30. Ola 1 Seguridad y Dinero: escapeHtml/safeImgSrc bloquean XSS, RBAC restringe Vendedor a POS y borradores no inflan Caja Única', () => {
+  // 1. Escapado HTML y validación de URLs/colores
+  assert.equal(escapeHtml(`<img src=x onerror="alert('xss')">`), '&lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt;');
+  assert.equal(safeImgSrc('javascript:alert(1)'), '');
+  assert.equal(safeImgSrc('data:image/svg+xml;base64,PHN2Zz4='), '');
+  assert.equal(safeImgSrc('data:image/png;base64,iVBORw0KGgo='), 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(safeCssColor('red; background:url(javascript:alert(1))'), '#94A3B8');
+  assert.equal(safeCssColor('#0f172a'), '#0f172a');
+  assert.ok(!jsString('</script><script>').includes('<'));
+
+  // 2. RBAC por rol
+  assert.equal(getDefaultPageForRole(UserRole.ADMIN), 'dashboard');
+  assert.equal(getDefaultPageForRole(UserRole.VENDEDOR), 'pos');
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'dashboard'), false);
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'settings'), false);
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'expenses'), false);
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'reports'), false);
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'sarBooks'), false);
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'pos'), true);
+  assert.equal(canAccessPage(UserRole.VENDEDOR, 'orders'), true);
+  assert.equal(canAccessPage(UserRole.ADMIN, 'settings'), true);
+
+  // 3. Borradores nunca suman efectivo/ventas en Caja Única
+  const st = createInitialState();
+  const now = Date.now();
+  st.orders = [
+    {
+      id: 'ord-draft-1',
+      folio: 501,
+      createdAt: now,
+      updatedAt: now,
+      status: 'borrador',
+      items: [],
+      subtotal: 50000,
+      discount: 0,
+      shipping: 0,
+      total: 50000,
+      deposit: 50000,
+      balance: 0,
+      paymentMethod: 'Efectivo',
+      notes: ''
+    } as any
+  ];
+  const m = computeTShirtPeriodMetrics(st, { startMs: now - 60_000 });
+  assert.equal(m.draftCount, 1);
+  assert.equal(m.periodCash, 0);
+  assert.equal(m.periodTotalCollected, 0);
+  assert.equal(m.todaySold, 0);
+});
+
 
 
 

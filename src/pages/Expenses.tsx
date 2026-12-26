@@ -41,10 +41,15 @@ export const Expenses: React.FC<ExpensesProps> = ({ user, onUpdate, settings }) 
             showToast("Sesión no válida. Por favor, reingrese.", "error");
             return;
         }
+        const amt = Number(formData.amount);
+        if (!Number.isFinite(amt) || amt <= 0) {
+            showToast("Ingresa un monto válido mayor a L 0.00.", "error");
+            return;
+        }
         if (isSaving) return;
         setIsSaving(true);
         try {
-            await db.saveExpense({ ...formData, userId: user.id } as Expense);
+            await db.saveExpense({ ...formData, amount: Math.round(amt * 100) / 100, userId: formData.userId || user.id } as Expense);
             await load();
             onUpdate();
             setIsModalOpen(false);
@@ -132,7 +137,7 @@ export const Expenses: React.FC<ExpensesProps> = ({ user, onUpdate, settings }) 
                                 {['Alquiler', 'Servicios', 'Sueldos', 'Publicidad', 'Insumos', 'Transporte', 'Otros'].map(c => <option key={c} value={c}>{c}</option>)}
                             </select>
                         </div>
-                        <Input label="Monto (L)" type="number" step="0.01" value={formData.amount} onChange={e => setFormData({ ...formData, amount: parseFloat(e.target.value) })} required />
+                        <Input label="Monto (L)" type="number" min="0.01" step="0.01" value={Number.isFinite(formData.amount) ? formData.amount : ''} onChange={e => setFormData({ ...formData, amount: e.target.value === '' ? 0 : parseFloat(e.target.value) })} required />
                     </div>
                     <div>
                         <label className="block text-sm font-bold text-gray-700 mb-1">Método de Pago</label>

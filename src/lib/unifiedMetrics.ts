@@ -105,9 +105,12 @@ export function computeTShirtPeriodMetrics(
 
   for (const o of state.orders || []) {
     if (!o || o.deleted || o.status === 'cancelado') continue;
+    if (o.status === 'borrador') {
+      draftCount += 1;
+      continue;
+    }
     totalOrdersCount += 1;
     if (o.status === 'en_produccion') activeProductionCount += 1;
-    if (o.status === 'borrador') draftCount += 1;
 
     const totalHnl = centsToHnl(o.total);
     const totalPaidCents = collectedCentsForOrder(o);
@@ -206,7 +209,9 @@ export function mergeUnifiedCustomers(
   tshirtOrders: TShirtOrder[] = []
 ): UnifiedCustomerRow[] {
   const map = new Map<string, UnifiedCustomerRow>();
-  const activeOrders = (tshirtOrders || []).filter((o) => !o.deleted && o.status !== 'cancelado');
+  const activeOrders = (tshirtOrders || []).filter(
+    (o) => !o.deleted && o.status !== 'cancelado' && o.status !== 'borrador'
+  );
 
   const keyFor = (phone: string | undefined, name: string | undefined, id: string | undefined) => {
     const p = normalizePhone8(phone);

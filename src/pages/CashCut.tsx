@@ -2,10 +2,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../services/storageService';
 import { PrinterService } from '../services/printerService';
-import { CashCut as ICashCut, Sale, CompanySettings } from '../types';
+import { CashCut as ICashCut, Sale, CompanySettings, User } from '../types';
 import { Button, Input, Card, ConfirmDialog, Modal, Badge, showToast } from '../components/UIComponents';
 import { useAppState } from '../tshirt/lib/store';
-import { computeTShirtPeriodMetrics, isCgsSarMirrorSale, round2 } from '../lib/unifiedMetrics';
+import { computeTShirtPeriodMetrics, isCgsSarMirrorSale, round2, todayIsoHonduras } from '../lib/unifiedMetrics';
+import { escapeHtml, safeImgSrc } from '../lib/html';
+import type { PosStaffUser } from '../services/firebaseAuthService';
 
 // Extended CashCut type for detailed printing
 interface CashCutPrintData extends ICashCut {
@@ -18,7 +20,12 @@ interface CashCutPrintData extends ICashCut {
   cashRefunds?: number;
 }
 
-export const CashCut: React.FC = () => {
+interface CashCutProps {
+  user?: (User & Partial<PosStaffUser>) | null;
+  branchId?: string;
+}
+
+export const CashCut: React.FC<CashCutProps> = ({ user, branchId }) => {
   const tshirtState = useAppState();
   const [todaySales, setTodaySales] = useState<Sale[]>([]);
   const [lastCutTimeMs, setLastCutTimeMs] = useState<number>(0);
@@ -51,60 +58,90 @@ export const CashCut: React.FC = () => {
 
   const loadData = async () => {
     setIsLoading(true);
-    const uncutData = await db.getUncutData();
-    const { sales, creditPayments, cashExpenses, cashRefunds, lastCutDate: lastDate } = uncutData;
+    try {
+      const uncutData = await db.getUncutData();
+      const { sales, creditPayments, cashExpenses, cashRefunds, lastCutDate: lastDate } = uncutData;
 
-    setTodaySales(sales);
-    setLastCutDate(lastDate);
-    setLastCutTimeMs(uncutData.lastCutTime || 0);
+      setTodaySales(sales);
+      setLastCutDate(lastDate);
+      setLastCutTimeMs(uncutData.lastCutTime || 0);
 
-    // Excluir facturas SAR espejo emitidas desde Camisas 3D para evitar doble conteo en Caja Única
-    const t = sales.filter((s) => !isCgsSarMirrorSale(s)).reduce((acc, s) => {
-      if (new Date(s.date).getTime() > uncutData.lastCutTime) {
-        if (s.paymentMethod === 'Efectivo') acc.cash += s.isOrder ? (s.deposit || 0) : s.total;
-        else if (s.paymentMethod === 'Tarjeta') acc.card += s.isOrder ? (s.deposit || 0) : s.total;
-        else if (s.paymentMethod === 'Transferencia') acc.transfer += s.isOrder ? (s.deposit || 0) : s.total;
-        else if (s.paymentMethod === 'Crédito') acc.credit += s.total;
-        else if (s.paymentMethod === 'Mixto' && s.paymentDetails) {
-          acc.cash += s.paymentDetails.cash || 0;
-          acc.card += s.paymentDetails.card || 0;
-          acc.transfer += s.paymentDetails.transfer || 0;
+      // Excluir facturas SAR espejo emitidas desde Camisas 3D para evitar doble conteo en Caja Única
+      const t = sales.filter((s) => !isCgsSarMirrorSale(s)).reduce((acc, s) => {
+        const saleInPeriod = new Date(s.date).getTime() > uncutData.lastCutTime;
+        const balPaidInPeriod = Boolean(s.balancePaymentDate && new Date(s.balancePaymentDate).getTime() > uncutData.lastCutTime);
+
+        if (saleInPeriod) {
+          if (s.paymentMethod === 'Crédito') {
+            // La prima de crédito ya viene contada en creditPayments (credit.payments[0]); aquí solo sumamos cartera CxC
+            acc.credit += Math.max(0, Number(s.total || 0) - Number(s.deposit || 0));
+          } else {
+            // Para evitar doble conteo si el pedido se creó Y liquidó en el mismo turno,
+            // descontamos s.balancePaid del pago inicial y el saldo se suma abajo en balPaidInPeriod.
+            const creditNoteUsed = Math.max(0, Number(s.paymentDetails?.creditNote || 0));
+            const rawInitial = s.balancePaid
+              ? Math.max(0, Number(s.deposit ?? s.total) - Number(s.balancePaid))
+              : s.isOrder
+                ? Number(s.deposit || 0)
+                : Number(s.total || 0);
+            const netCollectedInitial = Math.max(0, rawInitial - creditNoteUsed);
+
+            if (s.paymentMethod === 'Mixto' && s.paymentDetails) {
+              const mCash = Math.max(0, Number(s.paymentDetails.cash || 0));
+              const mCard = Math.max(0, Number(s.paymentDetails.card || 0));
+              const mTrans = Math.max(0, Number(s.paymentDetails.transfer || 0));
+              acc.cash += mCash;
+              acc.card += mCard;
+              acc.transfer += mTrans;
+              acc.total += mCash + mCard + mTrans;
+            } else if (s.paymentMethod === 'Efectivo') {
+              acc.cash += netCollectedInitial;
+              acc.total += netCollectedInitial;
+            } else if (s.paymentMethod === 'Tarjeta') {
+              acc.card += netCollectedInitial;
+              acc.total += netCollectedInitial;
+            } else if (s.paymentMethod === 'Transferencia') {
+              acc.transfer += netCollectedInitial;
+              acc.total += netCollectedInitial;
+            }
+          }
         }
-        acc.total += s.isOrder ? (s.deposit || 0) : s.total;
-      }
 
-      if (s.balancePaymentDate && new Date(s.balancePaymentDate).getTime() > uncutData.lastCutTime) {
-        const amount = s.balancePaid || 0;
-        const method = s.balancePaymentMethod || 'Efectivo';
-        if (method === 'Efectivo') acc.cash += amount;
-        else if (method === 'Tarjeta') acc.card += amount;
-        else if (method === 'Transferencia') acc.transfer += amount;
-        acc.orderPayments += amount;
-        acc.total += amount;
-      }
+        if (balPaidInPeriod) {
+          const amount = Math.max(0, Number(s.balancePaid || 0));
+          const method = s.balancePaymentMethod || 'Efectivo';
+          if (method === 'Efectivo') acc.cash += amount;
+          else if (method === 'Tarjeta') acc.card += amount;
+          else if (method === 'Transferencia') acc.transfer += amount;
+          acc.orderPayments += amount;
+          acc.total += amount;
+        }
 
-      return acc;
-    }, { cash: 0, card: 0, transfer: 0, credit: 0, total: 0, creditPayments: 0, orderPayments: 0, cashExpenses: 0, cashRefunds: 0 });
+        return acc;
+      }, { cash: 0, card: 0, transfer: 0, credit: 0, total: 0, creditPayments: 0, orderPayments: 0, cashExpenses: 0, cashRefunds: 0 });
 
-    t.cash += creditPayments.cash;
-    t.card += creditPayments.card;
-    t.transfer += creditPayments.transfer;
-    t.creditPayments = creditPayments.cash + creditPayments.card + creditPayments.transfer;
-    t.cashExpenses = cashExpenses;
-    t.cashRefunds = cashRefunds;
+      t.cash += creditPayments.cash;
+      t.card += creditPayments.card;
+      t.transfer += creditPayments.transfer;
+      t.creditPayments = creditPayments.cash + creditPayments.card + creditPayments.transfer;
+      t.total = round2(t.total + t.creditPayments);
+      t.cashExpenses = cashExpenses;
+      t.cashRefunds = cashRefunds;
 
-    setPosTotals(t);
+      setPosTotals(t);
 
-    const cuts = await db.getCashCuts();
-    setHistory(cuts.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
-    const s = await db.getSettings();
-    setSettings(s);
+      const cuts = await db.getCashCuts();
+      setHistory(cuts.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+      const s = await db.getSettings();
+      setSettings(s);
 
-    const today = db.getLocalTodayISO();
-    const cutToday = cuts.find(c => c.date.startsWith(today));
-    setTodayCutExists(!!cutToday);
-    setTodayCutData(cutToday || null);
-    setIsLoading(false);
+      const todayHn = todayIsoHonduras();
+      const cutToday = cuts.find((c) => todayIsoHonduras(new Date(c.date).getTime()) === todayHn);
+      setTodayCutExists(!!cutToday);
+      setTodayCutData(cutToday || null);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -132,28 +169,26 @@ export const CashCut: React.FC = () => {
   );
 
   const calculateCounted = () => {
-    return (denominations.bill500 * 500) + (denominations.bill200 * 200) +
-      (denominations.bill100 * 100) + (denominations.bill50 * 50) +
-      (denominations.bill20 * 20) + (denominations.bill10 * 10) +
-      (denominations.bill5 * 5) + (denominations.bill2 * 2) +
-      (denominations.bill1 * 1) + denominations.coins;
+    return (Math.max(0, denominations.bill500) * 500) + (Math.max(0, denominations.bill200) * 200) +
+      (Math.max(0, denominations.bill100) * 100) + (Math.max(0, denominations.bill50) * 50) +
+      (Math.max(0, denominations.bill20) * 20) + (Math.max(0, denominations.bill10) * 10) +
+      (Math.max(0, denominations.bill5) * 5) + (Math.max(0, denominations.bill2) * 2) +
+      (Math.max(0, denominations.bill1) * 1) + Math.max(0, denominations.coins);
   };
 
+  const safeOpeningCash = Math.max(0, Number(openingCash) || 0);
   const countedTotal = calculateCounted();
-  const netCashExpected = (totals.cash + openingCash) - totals.cashExpenses - totals.cashRefunds;
-  const difference = countedTotal - netCashExpected;
+  const netCashExpected = round2((totals.cash + safeOpeningCash) - totals.cashExpenses - totals.cashRefunds);
+  const difference = round2(countedTotal - netCashExpected);
 
   const handleSave = async () => {
     setCashCutConfirm(true);
   };
 
   const sendWhatsAppNotification = (cut: ICashCut, s: CompanySettings) => {
-    // Si no hay un teléfono configurado, no enviamos o podríamos usar un input, pero por simpleza usamos el del sistema o avisamos
     if (!s.phone) return;
-
-    // Convert HN phone number format
     let destPhone = s.phone.replace(/\D/g, '');
-    if (destPhone.length === 8) destPhone = '504' + destPhone; // Auto prepend HN code
+    if (destPhone.length === 8) destPhone = '504' + destPhone;
 
     const dateFormatted = new Date(cut.date).toLocaleDateString('es-HN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const difStr = cut.difference === 0 ? 'Exacto ✅' : cut.difference > 0 ? `Sobrante (+L ${cut.difference.toFixed(2)}) 🔵` : `Faltante (L ${cut.difference.toFixed(2)}) 🔴`;
@@ -176,46 +211,48 @@ _Cierre automático de sistema unificado POS_
 `.trim();
 
     const link = `https://wa.me/${destPhone}?text=${encodeURIComponent(message)}`;
-    window.open(link, '_blank');
+    window.open(link, '_blank', 'noopener,noreferrer');
   };
 
   const confirmCashCut = async () => {
     if (isSaving) return;
     setIsSaving(true);
-    const cut: ICashCut = {
-      id: `cut-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      date: new Date().toISOString(),
-      userId: 'current',
-      branchId: 'current',
-      totalSales: totals.total,
-      cashExpected: netCashExpected, // Net expected in drawer
-      cashCounted: countedTotal,
-      difference,
-      details: denominations,
-      openingCash,
-      // Payment method breakdown
-      cardTotal: totals.card,
-      transferTotal: totals.transfer,
-      creditTotal: totals.credit,
-      creditPayments: totals.creditPayments,
-      orderPayments: totals.orderPayments,
-      cashExpenses: totals.cashExpenses,
-      cashRefunds: totals.cashRefunds
-    };
-    await db.saveCashCut(cut);
-    if (settings && settings.phone) {
-      if (window.confirm('Corte guardado. ¿Deseas enviar el resumen por WhatsApp al administrador?')) {
-        sendWhatsAppNotification(cut, settings);
+    try {
+      const cut: ICashCut = {
+        id: `cut-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        date: new Date().toISOString(),
+        userId: user?.firebaseUid || user?.id || 'current',
+        branchId: branchId || 'main',
+        totalSales: totals.total,
+        cashExpected: netCashExpected,
+        cashCounted: countedTotal,
+        difference,
+        details: denominations,
+        openingCash: safeOpeningCash,
+        cardTotal: totals.card,
+        transferTotal: totals.transfer,
+        creditTotal: totals.credit,
+        creditPayments: totals.creditPayments,
+        orderPayments: totals.orderPayments,
+        cashExpenses: totals.cashExpenses,
+        cashRefunds: totals.cashRefunds
+      };
+      await db.saveCashCut(cut);
+      if (settings && settings.phone) {
+        if (window.confirm('Corte guardado. ¿Deseas enviar el resumen por WhatsApp al administrador?')) {
+          sendWhatsAppNotification(cut, settings);
+        }
+      } else {
+        showToast('Corte de caja guardado exitosamente', 'success');
       }
-    } else {
-      showToast('Corte de caja guardado exitosamente', 'success');
+      setDenominations({ bill500: 0, bill200: 0, bill100: 0, bill50: 0, bill20: 0, bill10: 0, bill5: 0, bill2: 0, bill1: 0, coins: 0 });
+      setOpeningCash(0);
+      setCashCutConfirm(false);
+      setForceNewCut(false);
+      await loadData();
+    } finally {
+      setIsSaving(false);
     }
-    setDenominations({ bill500: 0, bill200: 0, bill100: 0, bill50: 0, bill20: 0, bill10: 0, bill5: 0, bill2: 0, bill1: 0, coins: 0 });
-    setOpeningCash(0);
-    setCashCutConfirm(false);
-    setForceNewCut(false);
-    setIsSaving(false);
-    loadData(); // Reload to show in history
   };
 
   const handleRevertClick = (id: string) => {
@@ -226,7 +263,11 @@ _Cierre automático de sistema unificado POS_
   };
 
   const confirmReversal = async () => {
-    const correctPassword = settings?.masterPassword || 'admin123';
+    const correctPassword = (settings?.masterPassword || '').trim();
+    if (!correctPassword) {
+      setPasswordError('Un administrador debe configurar la contraseña maestra en Ajustes.');
+      return;
+    }
     if (adminPassword !== correctPassword) {
       setPasswordError('Contraseña incorrecta');
       return;
@@ -254,6 +295,7 @@ _Cierre automático de sistema unificado POS_
       hour: '2-digit',
       minute: '2-digit'
     });
+    const logoSrc = safeImgSrc(s.logo);
 
     // Calculate denominations total for verification
     const denomTotal = (d.bill500 * 500) + (d.bill200 * 200) + (d.bill100 * 100) + (d.bill50 * 50) +
@@ -298,47 +340,43 @@ _Cierre automático de sistema unificado POS_
       </head>
       <body>
         <div class="center">
-          ${s.logo ? `<img src="${s.logo}" style="max-height: 40px; margin-bottom: 5px;">` : ''}
-          <div class="bold" style="font-size: 13px;">${s.name}</div>
-          <div style="font-size: 10px;">RTN: ${s.rtn}</div>
-          <div style="font-size: 10px;">${s.address}</div>
+          ${logoSrc ? `<img src="${escapeHtml(logoSrc)}" style="max-height: 40px; margin-bottom: 5px;">` : ''}
+          <div class="bold" style="font-size: 13px;">${escapeHtml(s.name)}</div>
+          <div style="font-size: 10px;">RTN: ${escapeHtml(s.rtn)}</div>
+          <div style="font-size: 10px;">${escapeHtml(s.address)}</div>
         </div>
 
         <div class="hr"></div>
         <div class="center bold big">CORTE DE CAJA</div>
-        <div class="center" style="font-size: 10px;">${dateFormatted}</div>
+        <div class="center" style="font-size: 10px;">${escapeHtml(dateFormatted)}</div>
         <div class="hr"></div>
 
         <div class="section">
           <div class="section-title">📊 CAJA ÚNICA — RESUMEN</div>
-          <div class="row"><span>Total Ventas / Cobros:</span><span class="bold">L ${cut.totalSales.toFixed(2)}</span></div>
-          ${cut.id === todayCutData?.id || Math.abs(cut.totalSales - totals.total) < 0.05 ? `
-          <div class="row"><span>  • Gift POS:</span><span>L ${posTotals.total.toFixed(2)}</span></div>
-          <div class="row"><span>  • Camisas 3D (${shirtPeriod.periodOrdersCount}):</span><span>L ${shirtPeriod.periodTotalCollected.toFixed(2)}</span></div>
-          ` : ''}
-          ${cut.openingCash ? `<div class="row"><span>Fondo Inicial:</span><span>L ${cut.openingCash.toFixed(2)}</span></div>` : ''}
+          <div class="row"><span>Total Ventas / Cobros:</span><span class="bold">L ${Number(cut.totalSales || 0).toFixed(2)}</span></div>
+          ${cut.openingCash ? `<div class="row"><span>Fondo Inicial:</span><span>L ${Number(cut.openingCash).toFixed(2)}</span></div>` : ''}
         </div>
 
         <div class="section">
           <div class="section-title">💳 DESGLOSE POR MÉTODO</div>
-          <div class="row"><span>💵 Efectivo Neto Caja:</span><span>L ${cut.cashExpected.toFixed(2)}</span></div>
-          ${cut.cardTotal ? `<div class="row"><span>💳 Tarjetas:</span><span>L ${cut.cardTotal.toFixed(2)}</span></div>` : ''}
-          ${cut.transferTotal ? `<div class="row"><span>📲 Transferencias:</span><span>L ${cut.transferTotal.toFixed(2)}</span></div>` : ''}
-          ${cut.creditTotal ? `<div class="row"><span>📋 Créditos (CxC):</span><span>L ${cut.creditTotal.toFixed(2)}</span></div>` : ''}
-          ${cut.creditPayments ? `<div class="row"><span>💰 Abonos Créditos:</span><span>L ${cut.creditPayments.toFixed(2)}</span></div>` : ''}
-          ${cut.orderPayments ? `<div class="row"><span>📦 Pagos Pedidos / 3D:</span><span>L ${cut.orderPayments.toFixed(2)}</span></div>` : ''}
-          ${cut.cashExpenses ? `<div class="row" style="color: #c00;"><span>📤 Gastos Efectivo:</span><span>-L ${cut.cashExpenses.toFixed(2)}</span></div>` : ''}
-          ${cut.cashRefunds ? `<div class="row" style="color: #c00;"><span>↩️ Reembolsos:</span><span>-L ${cut.cashRefunds.toFixed(2)}</span></div>` : ''}
+          <div class="row"><span>💵 Efectivo Neto Caja:</span><span>L ${Number(cut.cashExpected || 0).toFixed(2)}</span></div>
+          ${cut.cardTotal ? `<div class="row"><span>💳 Tarjetas:</span><span>L ${Number(cut.cardTotal).toFixed(2)}</span></div>` : ''}
+          ${cut.transferTotal ? `<div class="row"><span>📲 Transferencias:</span><span>L ${Number(cut.transferTotal).toFixed(2)}</span></div>` : ''}
+          ${cut.creditTotal ? `<div class="row"><span>📋 Créditos (CxC):</span><span>L ${Number(cut.creditTotal).toFixed(2)}</span></div>` : ''}
+          ${cut.creditPayments ? `<div class="row"><span>💰 Abonos Créditos:</span><span>L ${Number(cut.creditPayments).toFixed(2)}</span></div>` : ''}
+          ${cut.orderPayments ? `<div class="row"><span>📦 Pagos Pedidos / 3D:</span><span>L ${Number(cut.orderPayments).toFixed(2)}</span></div>` : ''}
+          ${cut.cashExpenses ? `<div class="row" style="color: #c00;"><span>📤 Gastos Efectivo:</span><span>-L ${Number(cut.cashExpenses).toFixed(2)}</span></div>` : ''}
+          ${cut.cashRefunds ? `<div class="row" style="color: #c00;"><span>↩️ Reembolsos:</span><span>-L ${Number(cut.cashRefunds).toFixed(2)}</span></div>` : ''}
         </div>
 
         <div class="section">
           <div class="section-title">💵 EFECTIVO EN CAJA</div>
-          <div class="row"><span>Esperado (Sistema):</span><span>L ${cut.cashExpected.toFixed(2)}</span></div>
-          <div class="row"><span>Contado (Físico):</span><span>L ${cut.cashCounted.toFixed(2)}</span></div>
+          <div class="row"><span>Esperado (Sistema):</span><span>L ${Number(cut.cashExpected || 0).toFixed(2)}</span></div>
+          <div class="row"><span>Contado (Físico):</span><span>L ${Number(cut.cashCounted || 0).toFixed(2)}</span></div>
           <div class="hr"></div>
           <div class="row big ${Math.abs(cut.difference) < 1 ? 'diff-ok' : cut.difference > 0 ? 'diff-over' : 'diff-short'}">
             <span>DIFERENCIA:</span>
-            <span>${cut.difference > 0 ? '+' : ''}L ${cut.difference.toFixed(2)}</span>
+            <span>${cut.difference > 0 ? '+' : ''}L ${Number(cut.difference || 0).toFixed(2)}</span>
           </div>
         </div>
 
@@ -353,7 +391,7 @@ _Cierre automático de sistema unificado POS_
           ${d.bill5 > 0 ? `<div class="row"><span>L 5 x ${d.bill5}</span><span>L ${(d.bill5 * 5).toFixed(2)}</span></div>` : ''}
           ${d.bill2 > 0 ? `<div class="row"><span>L 2 x ${d.bill2}</span><span>L ${(d.bill2 * 2).toFixed(2)}</span></div>` : ''}
           ${d.bill1 > 0 ? `<div class="row"><span>L 1 x ${d.bill1}</span><span>L ${(d.bill1 * 1).toFixed(2)}</span></div>` : ''}
-          ${d.coins > 0 ? `<div class="row"><span>Monedas</span><span>L ${d.coins.toFixed(2)}</span></div>` : ''}
+          ${d.coins > 0 ? `<div class="row"><span>Monedas</span><span>L ${Number(d.coins).toFixed(2)}</span></div>` : ''}
           <div class="hr"></div>
           <div class="row bold"><span>TOTAL CONTADO:</span><span>L ${denomTotal.toFixed(2)}</span></div>
         </div>
@@ -361,40 +399,13 @@ _Cierre automático de sistema unificado POS_
         <div class="hr"></div>
         <div class="center" style="font-size: 9px; margin-top: 10px;">
           <p>Documento generado automáticamente</p>
-          <p>${new Date().toLocaleString('es-HN')}</p>
+          <p>${escapeHtml(new Date().toLocaleString('es-HN'))}</p>
         </div>
       </body>
       </html>
     `;
 
-    const win = PrinterService.openPrintWindow('Corte de Caja');
-    if (win) {
-      // Add print toolbar at the top
-      const printToolbar = `
-        <div id="print-toolbar" style="position: fixed; top: 0; left: 0; right: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.2); z-index: 9999;">
-          <span style="color: white; font-weight: bold; font-size: 14px;">📋 Previsualización de Impresión</span>
-          <div style="display: flex; gap: 10px;">
-            <button onclick="document.getElementById('print-toolbar').style.display='none'; window.print(); document.getElementById('print-toolbar').style.display='flex';" style="background: white; color: #667eea; border: none; padding: 8px 20px; border-radius: 6px; font-weight: bold; cursor: pointer; display: flex; align-items: center; gap: 6px;">
-              🖨️ Imprimir
-            </button>
-            <button onclick="window.close();" style="background: rgba(255,255,255,0.2); color: white; border: 1px solid rgba(255,255,255,0.3); padding: 8px 16px; border-radius: 6px; cursor: pointer;">
-              ✕ Cerrar
-            </button>
-          </div>
-        </div>
-        <style>
-          @media print { 
-            #print-toolbar { display: none !important; } 
-            * { -webkit-text-stroke: 0.4px #000 !important; }
-            body, p, td, span, div { font-weight: 900 !important; }
-          }
-          body { padding-top: 60px; }
-        </style>
-      `;
-      win.document.write(printToolbar + html);
-      win.document.close();
-      // No auto-print - user clicks button when ready
-    }
+    PrinterService.printHTML(html, 'Corte de Caja');
   };
 
   return (

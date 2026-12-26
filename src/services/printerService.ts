@@ -3,6 +3,8 @@
  * Elimina bloqueos de popups (`window.open`) y fallos de `iframe.onload` tras `document.close()`.
  */
 
+import { escapeHtml } from '../lib/html';
+
 export interface ExtraModalAction {
   id: string;
   label: string;
@@ -24,12 +26,119 @@ export function isMobileTouchDevice(): boolean {
   return false;
 }
 
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/** Scripts externos permitidos en documentos de impresión (solo JsBarcode para etiquetas). */
+const ALLOWED_SCRIPT_SRCS = new Set<string>([
+  'https://cdn.jsdelivr.net/npm/jsbarcode@3/dist/JsBarcode.all.min.js',
+  'https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js',
+]);
+
+const DANGEROUS_URL = /^(javascript:|vbscript:|data:text\/html|data:image\/svg\+xml)/i;
+const URL_ATTRS = ['href', 'src', 'xlink:href', 'action', 'formaction', 'srcset', 'poster', 'background'];
+
+function normalizeUrlForCheck(v: string): string {
+  // Elimina espacios/controles que los navegadores ignoran (p. ej. "java\tscript:")
+  // eslint-disable-next-line no-control-regex
+  return v.replace(/[\u0000-\u0020\u007f-\u009f]+/g, '').toLowerCase();
+}
+
+/**
+ * Sanitizador defensivo para HTML de impresión. Aunque las plantillas escapan
+ * los datos, esto evita que un dato malicioso almacenado ejecute código en el
+ * iframe (mismo origen) de la vista previa.
+ */
+export function sanitizePrintHtml(html: string): string {
+  if (typeof DOMParser === 'undefined') return html;
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(String(html ?? ''), 'text/html');
+  } catch {
+    return '';
+  }
+
+  // Elementos peligrosos
+  doc
+    .querySelectorAll('iframe, frame, frameset, object, embed, applet, base, form, portal')
+    .forEach((el) => el.remove());
+  doc.querySelectorAll('meta[http-equiv]').forEach((el) => {
+    const he = (el.getAttribute('http-equiv') || '').toLowerCase();
+    if (he === 'refresh' || he === 'content-security-policy' || he === 'set-cookie') el.remove();
+  });
+  doc.querySelectorAll('link').forEach((el) => {
+    const rel = (el.getAttribute('rel') || '').trim().toLowerCase();
+    if (rel !== 'stylesheet') el.remove();
+  });
+
+  // Scripts: solo JsBarcode desde jsDelivr + scripts inline que lo invocan
+  const scripts = Array.from(doc.querySelectorAll('script'));
+  const hasBarcodeLib = scripts.some((s) => ALLOWED_SCRIPT_SRCS.has((s.getAttribute('src') || '').trim()));
+  let allowedScripts = 0;
+  for (const s of scripts) {
+    const src = s.getAttribute('src');
+    const type = (s.getAttribute('type') || '').trim().toLowerCase();
+    const okType = !type || type === 'text/javascript' || type === 'application/javascript';
+    let keep = false;
+    if (src !== null) {
+      keep = okType && ALLOWED_SCRIPT_SRCS.has(src.trim());
+    } else {
+      keep = okType && hasBarcodeLib && (s.textContent || '').includes('JsBarcode(');
+    }
+    if (keep) {
+      allowedScripts++;
+    } else {
+      s.remove();
+    }
+  }
+
+  // Atributos peligrosos en todos los elementos (incluye SVG)
+  doc.querySelectorAll('*').forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (URL_ATTRS.includes(name) || name.endsWith(':href')) {
+        if (DANGEROUS_URL.test(normalizeUrlForCheck(attr.value))) {
+          el.removeAttribute(attr.name);
+        }
+      }
+      if (name === 'style' && /expression\s*\(|javascript:/i.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  });
+
+  // CSP estricta dentro del documento de impresión
+  const head = doc.head || doc.documentElement.insertBefore(doc.createElement('head'), doc.body);
+  const csp = doc.createElement('meta');
+  csp.setAttribute('http-equiv', 'Content-Security-Policy');
+  csp.setAttribute(
+    'content',
+    [
+      "default-src 'none'",
+      'img-src data: blob: https:',
+      "style-src 'unsafe-inline' https:",
+      'font-src data: https:',
+      allowedScripts > 0 ? "script-src 'unsafe-inline' https://cdn.jsdelivr.net" : "script-src 'none'",
+    ].join('; ')
+  );
+  head.insertBefore(csp, head.firstChild);
+  if (!head.querySelector('meta[charset]')) {
+    const cs = doc.createElement('meta');
+    cs.setAttribute('charset', 'utf-8');
+    head.insertBefore(cs, head.firstChild);
+  }
+
+  return `<!DOCTYPE html>${doc.documentElement.outerHTML}`;
+}
+
+function openSanitizedBlob(rawHtml: string): Window | null {
+  const safe = sanitizePrintHtml(rawHtml);
+  const blob = new Blob([safe], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, '_blank');
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return w;
 }
 
 export function downloadTextBlob(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
@@ -157,10 +266,7 @@ function createModalShell(title: string, extraActions: ExtraModalAction[] = []) 
       const doc = iframe.contentDocument || iframe.contentWindow?.document;
       const rawHtml = doc?.documentElement?.outerHTML || '';
       if (rawHtml) {
-        const blob = new Blob([rawHtml], { type: 'text/html;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        window.open(url, '_blank');
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        openSanitizedBlob(rawHtml);
       }
     } catch {
       /* ignore */
@@ -199,11 +305,9 @@ function createModalShell(title: string, extraActions: ExtraModalAction[] = []) 
     const doc = iframe.contentDocument || iframe.contentWindow?.document;
     const rawHtml = doc?.documentElement?.outerHTML || '';
     if (!rawHtml) return;
-    const blob = new Blob([rawHtml], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const w = window.open(url, '_blank');
-    if (!w) downloadTextBlob(`${title.replace(/[^a-z0-9_-]+/gi, '_')}.html`, rawHtml, 'text/html;charset=utf-8');
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    const safeHtml = sanitizePrintHtml(rawHtml);
+    const w = openSanitizedBlob(safeHtml);
+    if (!w) downloadTextBlob(`${title.replace(/[^a-z0-9_-]+/gi, '_')}.html`, safeHtml, 'text/html;charset=utf-8');
   });
 
   const closeBtn = document.createElement('button');
@@ -246,61 +350,54 @@ function createModalShell(title: string, extraActions: ExtraModalAction[] = []) 
 }
 
 function ensureFullHtmlDocument(html: string, title: string): string {
-  const cleaned = html.replace(
+  const cleaned = String(html ?? '').replace(
     /function\s+triggerPrint\s*\(\)\s*\{\s*setTimeout\(function\(\)\s*\{\s*window\.print\(\);\s*\},\s*\d+\);\s*\}/g,
     'function triggerPrint() {}'
   );
-  if (/<html[\s>]/i.test(cleaned)) return cleaned;
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8" /><title>${escapeHtml(title)}</title></head><body>${cleaned}</body></html>`;
+  const full = /<html[\s>]/i.test(cleaned)
+    ? cleaned
+    : `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8" /><title>${escapeHtml(title)}</title></head><body>${cleaned}</body></html>`;
+  return sanitizePrintHtml(full);
+}
+
+function applySandboxIfNoScripts(iframe: HTMLIFrameElement, sanitizedHtml: string): void {
+  if (!sanitizedHtml.includes("script-src 'unsafe-inline'")) {
+    iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
+  } else {
+    iframe.removeAttribute('sandbox');
+  }
 }
 
 export function openHtmlInPrintModal(html: string, title = 'Documento', extraActions: ExtraModalAction[] = []): void {
   const { iframe, close } = createModalShell(title, extraActions);
   const fullHtml = ensureFullHtmlDocument(html, title);
-  const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (doc) {
-    doc.open();
-    doc.write(fullHtml);
-    doc.close();
-    decorateIframeDocument(iframe, close);
-    setTimeout(() => decorateIframeDocument(iframe, close), 40);
-  } else {
-    iframe.srcdoc = fullHtml;
-  }
+  applySandboxIfNoScripts(iframe, fullHtml);
+  iframe.srcdoc = fullHtml;
+  setTimeout(() => decorateIframeDocument(iframe, close), 60);
 }
 
 export function openAsyncHtmlInPrintModal(title: string, buildHtmlFn: () => Promise<string>): void {
   const { iframe, close } = createModalShell(title);
-  const loadingDoc = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:85vh;color:#334155;background:#f8fafc;margin:0;}.box{background:#fff;padding:24px 32px;border-radius:16px;border:1px solid #e2e8f0;text-align:center;}</style></head><body><div class="box"><div style="font-size:15px;font-weight:800;color:#0f172a;">⏳ Preparando documento e imágenes…</div></div></body></html>`;
-  const doc0 = iframe.contentDocument || iframe.contentWindow?.document;
-  if (doc0) {
-    doc0.open();
-    doc0.write(loadingDoc);
-    doc0.close();
-  }
+  const loadingDoc = sanitizePrintHtml(
+    `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:85vh;color:#334155;background:#f8fafc;margin:0;}.box{background:#fff;padding:24px 32px;border-radius:16px;border:1px solid #e2e8f0;text-align:center;}</style></head><body><div class="box"><div style="font-size:15px;font-weight:800;color:#0f172a;">⏳ Preparando documento e imágenes…</div></div></body></html>`
+  );
+  applySandboxIfNoScripts(iframe, loadingDoc);
+  iframe.srcdoc = loadingDoc;
   buildHtmlFn()
     .then((finalHtml) => {
       if (!document.body.contains(iframe)) return;
       const full = ensureFullHtmlDocument(finalHtml, title);
-      const d = iframe.contentDocument || iframe.contentWindow?.document;
-      if (d) {
-        d.open();
-        d.write(full);
-        d.close();
-        decorateIframeDocument(iframe, close);
-        setTimeout(() => decorateIframeDocument(iframe, close), 50);
-      } else {
-        iframe.srcdoc = full;
-      }
+      applySandboxIfNoScripts(iframe, full);
+      iframe.srcdoc = full;
+      setTimeout(() => decorateIframeDocument(iframe, close), 80);
     })
     .catch((err) => {
       if (!document.body.contains(iframe)) return;
-      const d = iframe.contentDocument || iframe.contentWindow?.document;
-      if (d) {
-        d.open();
-        d.write(`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;color:#b91c1c;"><h3>Error al generar vista previa</h3><p>${escapeHtml(err?.message || err)}</p></body></html>`);
-        d.close();
-      }
+      const errDoc = sanitizePrintHtml(
+        `<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;color:#b91c1c;"><h3>Error al generar vista previa</h3><p>${escapeHtml(err?.message || err)}</p></body></html>`
+      );
+      applySandboxIfNoScripts(iframe, errDoc);
+      iframe.srcdoc = errDoc;
     });
 }
 
@@ -325,9 +422,17 @@ async function runNextSilentJob(): Promise<void> {
   }
 
   try {
+    const safeHtml = ensureFullHtmlDocument(job.html, job.title);
     const iframe = document.createElement('iframe');
     iframe.style.cssText = 'position:fixed;right:-9999px;bottom:0;width:340px;height:500px;border:0;opacity:0;pointer-events:none;';
+    applySandboxIfNoScripts(iframe, safeHtml);
     document.body.appendChild(iframe);
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      iframe.addEventListener('load', done, { once: true });
+      setTimeout(done, 500);
+      iframe.srcdoc = safeHtml;
+    });
     const win = iframe.contentWindow;
     const doc = iframe.contentDocument || win?.document;
     if (!win || !doc) {
@@ -335,9 +440,6 @@ async function runNextSilentJob(): Promise<void> {
       openHtmlInPrintModal(job.html, job.title);
       return;
     }
-    doc.open();
-    doc.write(job.html);
-    doc.close();
     await waitForDocImages(doc, 700);
     await new Promise<void>((resolve) => {
       let done = false;
@@ -383,11 +485,23 @@ export const PrinterService = {
     const win = iframe.contentWindow as (Window & { close: () => void }) | null;
     if (!win) return null;
     win.close = close;
-    const origClose = win.document.close.bind(win.document);
+    let buffer = '';
+    const origOpen = win.document.open.bind(win.document);
+    win.document.open = (() => {
+      buffer = '';
+      return origOpen();
+    }) as typeof win.document.open;
+    win.document.write = (...args: string[]) => {
+      buffer += args.join('');
+    };
+    win.document.writeln = (...args: string[]) => {
+      buffer += args.join('') + '\n';
+    };
     win.document.close = () => {
-      origClose();
-      decorateIframeDocument(iframe, close);
-      setTimeout(() => decorateIframeDocument(iframe, close), 30);
+      const fullHtml = ensureFullHtmlDocument(buffer, title);
+      applySandboxIfNoScripts(iframe, fullHtml);
+      iframe.srcdoc = fullHtml;
+      setTimeout(() => decorateIframeDocument(iframe, close), 60);
     };
     return win;
   }

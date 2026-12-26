@@ -3,6 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { Sale, Customer, User, CreditNote, UserRole, CompanySettings } from '../types';
 import { Card, Button, Input, Badge, Modal, Pagination, useDebounce, ConfirmDialog, showToast } from '../components/UIComponents';
 import { db } from '../services/storageService';
+import { escapeHtml } from '../lib/html';
 
 // Import sub-modules
 import { Quotes } from './Quotes';
@@ -116,7 +117,11 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ sales, customers, us
 
     const handleConfirmCancel = async () => {
         if (isCancelling) return;
-        const correctPassword = settings.masterPassword || "admin123";
+        const correctPassword = (settings.masterPassword || '').trim();
+        if (!correctPassword) {
+            setPasswordError("Un administrador debe configurar la contraseña maestra en Ajustes.");
+            return;
+        }
 
         if (adminPassword !== correctPassword) {
             setPasswordError("Contraseña incorrecta");
@@ -171,13 +176,13 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ sales, customers, us
             <html>
             <body style="font-family: monospace; padding: 20px;">
                 <h2 style="text-align:center;">NOTA DE CRÉDITO</h2>
-                <p><b>FOLIO:</b> ${note.folio}</p>
-                <p><b>FECHA:</b> ${new Date(note.date).toLocaleString()}</p>
-                <p><b>CLIENTE:</b> ${customer?.name || 'General'}</p>
+                <p><b>FOLIO:</b> ${escapeHtml(note.folio)}</p>
+                <p><b>FECHA:</b> ${escapeHtml(new Date(note.date).toLocaleString())}</p>
+                <p><b>CLIENTE:</b> ${escapeHtml(customer?.name || 'General')}</p>
                 <hr/>
-                <p>VALOR ORIGINAL: L ${note.originalTotal.toFixed(2)}</p>
-                <p>SALDO ACTUAL: L ${note.remainingAmount.toFixed(2)}</p>
-                <p>MOTIVO: ${note.reason}</p>
+                <p>VALOR ORIGINAL: L ${Number(note.originalTotal || 0).toFixed(2)}</p>
+                <p>SALDO ACTUAL: L ${Number(note.remainingAmount || 0).toFixed(2)}</p>
+                <p>MOTIVO: ${escapeHtml(note.reason)}</p>
                 <hr/>
                 <p style="text-align:center;">VÁLIDO POR 30 DÍAS</p>
             </body>

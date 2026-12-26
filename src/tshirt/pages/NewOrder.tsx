@@ -552,15 +552,25 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
                 (it.designName && d.name.toLowerCase() === it.designName.toLowerCase()))
           );
           let itemPhoto: string | null = null;
-          let resolvedItemPhotoId = it.photoId || null;
+          let resolvedItemPhotoId: string | null = null;
+          const isSafeRasterDataUrl = (v: unknown): v is string =>
+            typeof v === 'string' && /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(v.trim());
+
           if (matchedCatalogDesign?.photoId) {
-            itemPhoto = await fetchSharedPhoto(matchedCatalogDesign.photoId);
-            if (itemPhoto) resolvedItemPhotoId = matchedCatalogDesign.photoId;
+            const fetched = await fetchSharedPhoto(matchedCatalogDesign.photoId);
+            if (isSafeRasterDataUrl(fetched)) {
+              itemPhoto = fetched;
+              resolvedItemPhotoId = matchedCatalogDesign.photoId;
+            }
           }
-          if (!itemPhoto && it.photoId) {
-            itemPhoto = await fetchSharedPhoto(it.photoId);
+          if (!itemPhoto && it.photoId && /^photo_client_[A-Za-z0-9_-]{8,50}$/.test(it.photoId)) {
+            const fetched = await fetchSharedPhoto(it.photoId);
+            if (isSafeRasterDataUrl(fetched)) {
+              itemPhoto = fetched;
+              resolvedItemPhotoId = null; // Siempre guardar bajo un ID propio nuevo al confirmar
+            }
           }
-          if (!itemPhoto && it.designThumb) {
+          if (!itemPhoto && isSafeRasterDataUrl(it.designThumb)) {
             itemPhoto = it.designThumb;
           }
           if (!firstLoadedPhoto && itemPhoto) {
@@ -572,20 +582,25 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
           }
 
           if (matchedB && matchedC) {
+            const validSize = settings.sizes.includes(it.size) ? it.size : settings.sizes[0] || 'M';
             const lineIsBack = (it.placement || 'back') === 'back';
-            const lineWorkType =
-              settings.workTypes.find((w) =>
-                lineIsBack
-                  ? w.toLowerCase().includes('espalda')
-                  : w.toLowerCase().includes('frontal') || w.toLowerCase().includes('pecho')
-              ) || customWorkTypeDefault;
+            const hasDesign = Boolean(itemPhoto || matchedCatalogDesign || it.designId || it.designName);
+            const plainWorkType =
+              settings.workTypes.find((w) => w.toLowerCase().includes('lisa')) || settings.workTypes[0] || 'Camisa Lisa';
+            const lineWorkType = hasDesign
+              ? settings.workTypes.find((w) =>
+                  lineIsBack
+                    ? w.toLowerCase().includes('espalda')
+                    : w.toLowerCase().includes('frontal') || w.toLowerCase().includes('pecho')
+                ) || customWorkTypeDefault
+              : plainWorkType;
             importedLines.push({
               id: uid(),
               brandId: matchedB.id,
               colorId: matchedC.id,
-              size: it.size || 'M',
-              qty: Math.max(1, it.qty || 1),
-              unitPrice: it.unitPrice || (settings.priceCustom || 35000),
+              size: validSize,
+              qty: Math.max(1, Math.min(500, Math.floor(Number(it.qty) || 1))),
+              unitPrice: hasDesign ? (settings.priceCustom || 35000) : (settings.priceNormal || 20000),
               manualPrice: false,
               designId: it.designId || matchedCatalogDesign?.id || null,
               designName: it.designName || matchedCatalogDesign?.name || null,
@@ -611,7 +626,11 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
               : w.toLowerCase().includes('frontal') || w.toLowerCase().includes('pecho')
           ) || customWorkTypeDefault;
 
+        const requestedPayNote = webOrder.paymentMethod
+          ? `Método solicitado en web: ${String(webOrder.paymentMethod).slice(0, 60)} (verificar cobro)`
+          : '';
         const noteParts = [
+          requestedPayNote,
           webOrder.customerAddress ? `Nota/Dirección cliente: ${webOrder.customerAddress}` : '',
           importedLines.length > 1
             ? `Pedido de ${importedLines.length} prendas con diseños variados desde la Tienda 3D`
@@ -620,10 +639,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
             : ''
         ].filter(Boolean);
 
-        const isPendingPay = Boolean(
-          webOrder.paymentPending ||
-            (webOrder.paymentMethod || '').toLowerCase().includes('pendiente')
-        );
+        // SEGURIDAD: Todo pedido web público entra SIEMPRE como pendiente de cobro hasta que caja verifique el pago
         const pendingMethodName =
           settings.paymentMethods.find((p) => p.toLowerCase().includes('pendiente')) ||
           'Pago Pendiente en Tienda';
@@ -642,11 +658,9 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
           designName: firstDesignName,
           designCode: firstDesignCode,
           workType: matchedWorkType,
-          paymentMode: isPendingPay ? 'pending' : 'full',
-          deposit: isPendingPay ? 0 : null,
-          paymentMethod: isPendingPay
-            ? pendingMethodName
-            : webOrder.paymentMethod || prev.paymentMethod,
+          paymentMode: 'pending',
+          deposit: 0,
+          paymentMethod: pendingMethodName,
           customerId: existingCustomer ? existingCustomer.id : null,
           addressId: existingCustomer
             ? (existingCustomer.addresses.find((a) => a.isDefault) || existingCustomer.addresses[0])?.id || null
@@ -664,7 +678,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
         setWizardStep(3);
         setMaxStepReached(3);
         window.scrollTo({ top: 0, behavior: 'smooth' });
-        toast(`✅ Pedido de ${webOrder.customerName || 'Cliente'} (${importedLines.length} prendas) cargado`);
+        toast(`✅ Pedido web de ${webOrder.customerName || 'Cliente'} cargado como PENDIENTE DE COBRO — verifica el pago antes de confirmar`);
       } catch (e) {
         toast((e as Error).message || 'No se pudo cargar el pedido web', 'error');
       } finally {
@@ -863,7 +877,10 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
     return { ok: true, reason: '' };
   }, [custMode, customer, qc.name, qc.phone, existingPhone]);
 
+  const confirmLockRef = useRef(false);
+
   const confirm = async (status: 'en_produccion' | 'borrador') => {
+    if (confirmLockRef.current) return;
     if (!lines.length) return toast('Agrega al menos una camisa', 'error');
     if (status !== 'borrador' && !customerCheck.ok) {
       setWizardStep(3);
@@ -873,92 +890,97 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       toast(customerCheck.reason, 'error');
       return;
     }
-    setCustomerError(null);
-    let cust: Customer | null = customer;
-    let addressId = draft.addressId;
-    let walkIn: { name: string; phone?: string; address?: string } | null = null;
-    if (custMode === 'consumidor') {
-      cust = null;
-      addressId = null;
-      const alias = consumidorNote.trim();
-      walkIn = {
-        name: alias ? `Consumidor Final (${alias})` : 'Consumidor Final',
-        phone: 'Consumidor Final',
-        address: 'Entrega en tienda'
-      };
-    } else if (!cust && custMode === 'nuevo' && qc.name.trim()) {
-      const digits = cleanHnPhoneDigits(qc.phone);
-      cust = quickCustomer(qc.name, digits ? `+504 ${digits}` : '', qc.address);
-      addressId = cust.addresses[0]?.id || null;
-    } else if (cust && cleanHnPhoneDigits(cust.phone || '').length < 8 && cleanHnPhoneDigits(existingPhone).length >= 8) {
-      const updatedPhone = `+504 ${cleanHnPhoneDigits(existingPhone)}`;
-      cust = { ...cust, phone: updatedPhone };
-      saveCustomer(cust);
-    }
-    if (cust && !addressId) addressId = cust.addresses.find((a) => a.isDefault)?.id || cust.addresses[0]?.id || null;
-
-    let mainPhotoId: string | null = null;
-    if (draft.photo) {
-      mainPhotoId = uid();
-      await savePhoto(mainPhotoId, draft.photo, 0);
-    }
-
-    // Persistir las fotos de cada línea en alta resolución localmente para Taller PDF
-    const linesWithPhotos: CartLine[] = [];
-    for (const l of lines) {
-      let lPhotoId = l.photoId || null;
-      if (l.photo && (!lPhotoId || lPhotoId.startsWith('photo_'))) {
-        if (!lPhotoId) lPhotoId = uid();
-        await savePhoto(lPhotoId, l.photo, 0);
+    confirmLockRef.current = true;
+    try {
+      setCustomerError(null);
+      let cust: Customer | null = customer;
+      let addressId = draft.addressId;
+      let walkIn: { name: string; phone?: string; address?: string } | null = null;
+      if (custMode === 'consumidor') {
+        cust = null;
+        addressId = null;
+        const alias = consumidorNote.trim();
+        walkIn = {
+          name: alias ? `Consumidor Final (${alias})` : 'Consumidor Final',
+          phone: 'Consumidor Final',
+          address: 'Entrega en tienda'
+        };
+      } else if (!cust && custMode === 'nuevo' && qc.name.trim()) {
+        const digits = cleanHnPhoneDigits(qc.phone);
+        cust = quickCustomer(qc.name, digits ? `+504 ${digits}` : '', qc.address);
+        addressId = cust.addresses[0]?.id || null;
+      } else if (cust && cleanHnPhoneDigits(cust.phone || '').length < 8 && cleanHnPhoneDigits(existingPhone).length >= 8) {
+        const updatedPhone = `+504 ${cleanHnPhoneDigits(existingPhone)}`;
+        cust = { ...cust, phone: updatedPhone };
+        saveCustomer(cust);
       }
-      linesWithPhotos.push({
-        ...l,
-        photoId: lPhotoId || (l.photo ? mainPhotoId : null)
+      if (cust && !addressId) addressId = cust.addresses.find((a) => a.isDefault)?.id || cust.addresses[0]?.id || null;
+
+      let mainPhotoId: string | null = null;
+      if (draft.photo) {
+        mainPhotoId = uid();
+        await savePhoto(mainPhotoId, draft.photo, 0);
+      }
+
+      // Persistir las fotos de cada línea en alta resolución localmente para Taller PDF
+      const linesWithPhotos: CartLine[] = [];
+      for (const l of lines) {
+        let lPhotoId = l.photoId || null;
+        if (l.photo && (!lPhotoId || lPhotoId.startsWith('photo_client_'))) {
+          lPhotoId = uid();
+          await savePhoto(lPhotoId, l.photo, 0);
+        }
+        linesWithPhotos.push({
+          ...l,
+          photoId: lPhotoId || (l.photo ? mainPhotoId : null)
+        });
+      }
+      notifyPhotos();
+
+      const orderDesignNames = Array.from(
+        new Set(linesWithPhotos.map((l) => l.designName?.trim()).filter((x): x is string => Boolean(x)))
+      );
+      const designSummary =
+        orderDesignNames.length > 0
+          ? `[DISEÑOS: ${orderDesignNames.join(' + ')}]`
+          : draft.photo
+          ? `[DISEÑO: ${draft.designName || 'Personalizado'}]`
+          : '';
+      const finalNotes = [designSummary, draft.notes.trim()].filter(Boolean).join(' · ');
+
+      const order = createOrder({
+        lines: linesWithPhotos,
+        customer: cust,
+        addressId,
+        walkIn,
+        shipping,
+        deposit: paymentMode === 'pending' ? 0 : draft.deposit || 0,
+        paymentPending: paymentMode === 'pending',
+        paymentMethod: draft.paymentMethod,
+        workType: draft.workType,
+        notes: finalNotes,
+        photoId: linesWithPhotos.find((l) => l.photoId)?.photoId || mainPhotoId,
+        status,
+        designId: linesWithPhotos.find((l) => l.designId)?.designId || draft.designId || null,
+        designName: orderDesignNames.length > 0 ? orderDesignNames.join(' + ') : draft.designName || null,
+        designCode: draft.designCode || null,
+        placement: linesWithPhotos.find((l) => l.placement)?.placement || draft.placement || 'back'
       });
+      const keep = { paymentMethod: draft.paymentMethod };
+      setDraft({ ...emptyDraft(), ...keep });
+      setQc({ name: '', phone: '', address: '' });
+      setExistingPhone('');
+      setConsumidorNote('');
+      setCustomerError(null);
+      setQ('');
+      setCustMode('buscar');
+      setWizardStep(0);
+      setMaxStepReached(0);
+      setJustAddedLine(false);
+      setDone(order);
+    } finally {
+      confirmLockRef.current = false;
     }
-    notifyPhotos();
-
-    const orderDesignNames = Array.from(
-      new Set(linesWithPhotos.map((l) => l.designName?.trim()).filter((x): x is string => Boolean(x)))
-    );
-    const designSummary =
-      orderDesignNames.length > 0
-        ? `[DISEÑOS: ${orderDesignNames.join(' + ')}]`
-        : draft.photo
-        ? `[DISEÑO: ${draft.designName || 'Personalizado'}]`
-        : '';
-    const finalNotes = [designSummary, draft.notes.trim()].filter(Boolean).join(' · ');
-
-    const order = createOrder({
-      lines: linesWithPhotos,
-      customer: cust,
-      addressId,
-      walkIn,
-      shipping,
-      deposit: paymentMode === 'pending' ? 0 : draft.deposit || 0,
-      paymentPending: paymentMode === 'pending',
-      paymentMethod: draft.paymentMethod,
-      workType: draft.workType,
-      notes: finalNotes,
-      photoId: linesWithPhotos.find((l) => l.photoId)?.photoId || mainPhotoId,
-      status,
-      designId: linesWithPhotos.find((l) => l.designId)?.designId || draft.designId || null,
-      designName: orderDesignNames.length > 0 ? orderDesignNames.join(' + ') : draft.designName || null,
-      designCode: draft.designCode || null,
-      placement: linesWithPhotos.find((l) => l.placement)?.placement || draft.placement || 'back'
-    });
-    const keep = { paymentMethod: draft.paymentMethod };
-    setDraft({ ...emptyDraft(), ...keep });
-    setQc({ name: '', phone: '', address: '' });
-    setExistingPhone('');
-    setConsumidorNote('');
-    setCustomerError(null);
-    setQ('');
-    setCustMode('buscar');
-    setWizardStep(0);
-    setMaxStepReached(0);
-    setJustAddedLine(false);
-    setDone(order);
   };
 
   const currentDraftLabel = `${color?.name || 'Color'} · ${(draft.placement || 'back') === 'back' ? 'Espalda' : 'Frente'} · ${

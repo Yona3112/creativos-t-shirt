@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { doc, getDoc } from 'firebase/firestore';
 import { db, db_engine } from '../services/storageService';
 import { FirebasePosService } from '../services/firebasePosService';
+import { getFirebaseAuth, getFirebaseDb } from '../services/firebaseClient';
 import { PrinterService } from '../services/printerService';
 import { fmtMoneyHnl } from '../services/labelPrinter';
 import { round2 } from '../lib/unifiedMetrics';
@@ -16,14 +18,21 @@ function mapShirtMethodToPos(raw: string): 'Efectivo' | 'Tarjeta' | 'Transferenc
 }
 
 function getActivePosStaff(): { uid: string; branchId: string } {
+  const fbUid = (() => {
+    try {
+      return getFirebaseAuth().currentUser?.uid || '';
+    } catch {
+      return '';
+    }
+  })();
   try {
     const raw = localStorage.getItem('active_user') || localStorage.getItem('creativos_gift_currentUser');
     if (raw) {
       const u = JSON.parse(raw);
-      return { uid: String(u?.firebaseUid || u?.id || 'admin'), branchId: String(u?.branchId || 'main') };
+      return { uid: fbUid || String(u?.firebaseUid || u?.id || 'admin'), branchId: String(u?.branchId || 'main') };
     }
   } catch { /* ignore */ }
-  return { uid: 'admin', branchId: 'main' };
+  return { uid: fbUid || 'admin', branchId: 'main' };
 }
 
 interface SarConfigCheck {
@@ -47,7 +56,7 @@ async function inspectSarConfig(): Promise<SarConfigCheck> {
   if (!cai || cai === '000-000-000-000' || !rangeStart || !rangeEnd || !deadline) {
     return {
       ready: false,
-      reason: 'Aún no has configurado tu CAI real, Rango Autorizado y Fecha Límite en Ajustes → Negocio, Facturación SAR y Respaldo.',
+      reason: 'Aún no has configurado tu CAI real, Rango Autorizado y Fecha Límite en Ajustes → Negocio y SAR.',
       cai,
       rangeStart,
       rangeEnd,
@@ -82,15 +91,66 @@ async function inspectSarConfig(): Promise<SarConfigCheck> {
   };
 }
 
-async function findExistingSarSale(orderId: string): Promise<any | null> {
+function deterministicSarSaleId(orderId: string): string {
+  return `sale-sar-cgs-${String(orderId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+}
+
+async function findExistingSarSale(order: any): Promise<any | null> {
+  const orderId = order.id;
+  const detId = deterministicSarSaleId(orderId);
   try {
+    // 1. Revisar Dexie local (por ID determinístico, sarSaleId o etiqueta cgs-order)
+    const direct = (await db_engine.sales.get(detId)) || (order.sarSaleId ? await db_engine.sales.get(order.sarSaleId) : undefined);
+    if (direct && direct.status === 'active' && direct.documentType === 'FACTURA') return direct;
+
     const allSales = (await db.getSales()) || [];
     const tag = `cgs-order:${orderId}`;
-    return (
-      allSales.find(
-        (s: any) => s && s.status === 'active' && s.documentType === 'FACTURA' && (s.originalQuoteId === tag || s.shippingDetails?.cgsOrderId === orderId)
-      ) || null
+    const localFound = allSales.find(
+      (s: any) =>
+        s &&
+        s.status === 'active' &&
+        s.documentType === 'FACTURA' &&
+        (s.originalQuoteId === tag || s.shippingDetails?.cgsOrderId === orderId || (order.sarFolio && s.folio === order.sarFolio))
     );
+    if (localFound) return localFound;
+
+    // 2. Verificar en Firestore para evitar duplicados entre dispositivos
+    try {
+      const fs = getFirebaseDb();
+      const idsToCheck = Array.from(new Set([detId, order.sarSaleId].filter(Boolean) as string[]));
+      for (const id of idsToCheck) {
+        const snap = await getDoc(doc(fs, 'pos_sales', id));
+        if (snap.exists()) {
+          const remote = { id: snap.id, ...(snap.data() as any) };
+          if (remote.status === 'active' && remote.documentType === 'FACTURA') {
+            await db_engine.sales.put({ ...remote, _synced: true } as any).catch(() => {});
+            return remote;
+          }
+        }
+      }
+    } catch {
+      /* offline: fallback al chequeo de order.sarFolio */
+    }
+
+    if (order.sarFolio) {
+      return {
+        id: order.sarSaleId || detId,
+        folio: order.sarFolio,
+        cai: order.sarCai || '',
+        documentType: 'FACTURA',
+        date: new Date(order.sarIssuedAt || order.createdAt || Date.now()).toISOString(),
+        total: round2(Number(order.total || 0) / 100),
+        subtotal: round2(Number(order.total || 0) / 100 / 1.15),
+        taxAmount: round2(Number(order.total || 0) / 100 - Number(order.total || 0) / 100 / 1.15),
+        discount: 0,
+        customerName: order.shipTo?.name || 'Consumidor Final',
+        paymentMethod: mapShirtMethodToPos(order.balancePaymentMethod || order.paymentMethod),
+        items: [],
+        shippingDetails: { customerRtn: order.sarCustomerRtn || '' },
+        status: 'active'
+      };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -114,11 +174,13 @@ export function TShirtSarInvoiceTrigger({
   const [customerRtn, setCustomerRtn] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'Efectivo' | 'Transferencia' | 'Tarjeta'>('Efectivo');
 
-  if (!order || order.status === 'cancelado') return null;
+  const totalHnl = round2(Number(order?.total || 0) / 100);
+  if (!order || order.status === 'cancelado' || order.status === 'borrador' || totalHnl <= 0) return null;
 
-  const totalHnl = round2(Number(order.total || 0) / 100);
   const subtotalHnl = round2(totalHnl / 1.15);
   const taxHnl = round2(totalHnl - subtotalHnl);
+  const depositHnl = round2(Math.min(totalHnl, Math.max(0, Number(order.deposit || 0) / 100)));
+  const balanceHnl = round2(Math.max(0, Number(order.balance || 0) / 100));
   const hasSarFolio = Boolean(order.sarFolio);
 
   const printDoc = async (sale: any, name: string, rtn: string) => {
@@ -136,7 +198,7 @@ export function TShirtSarInvoiceTrigger({
     setCustomerRtn(order.sarCustomerRtn || '');
     setPaymentMethod(mapShirtMethodToPos(order.balancePaymentMethod || order.paymentMethod));
     try {
-      const [found, chk] = await Promise.all([findExistingSarSale(order.id), inspectSarConfig()]);
+      const [found, chk] = await Promise.all([findExistingSarSale(order), inspectSarConfig()]);
       setExistingSale(found);
       setSarCheck(chk);
       if (found && !order.sarFolio) {
@@ -154,9 +216,10 @@ export function TShirtSarInvoiceTrigger({
     setSubmitting(true);
     try {
       if (docType === 'FACTURA') {
-        const dup = await findExistingSarSale(order.id);
+        const dup = await findExistingSarSale(order);
         if (dup) {
           toast(`Este pedido ya tiene Factura SAR ${dup.folio}. Abriendo copia…`, 'info');
+          setExistingSale(dup);
           await printDoc(dup, dup.customerName, dup.shippingDetails?.customerRtn || '');
           setOpen(false);
           return;
@@ -180,10 +243,14 @@ export function TShirtSarInvoiceTrigger({
         const startNum = parseInt(sp[3], 10) || 1;
         const endNum = parseInt(ep[3], 10) || 0;
         const prefix = `${sp[0]}-${sp[1]}-${sp[2]}-`;
-        let allocated = Math.max(startNum, Number(settings.currentInvoiceNumber) || startNum);
+        const localCur = Math.max(startNum, Number(settings.currentInvoiceNumber) || startNum);
+        // Exigir asignación atómica online en Firestore para evitar correlativos SAR duplicados entre cajas
+        let allocated: number;
         try {
-          allocated = await FirebasePosService.allocateCounter('sar_invoice', Math.max(startNum - 1, allocated - 1), prefix);
-        } catch { /* offline fallback */ }
+          allocated = await FirebasePosService.allocateCounter('sar_invoice', Math.max(startNum - 1, localCur - 1), prefix);
+        } catch {
+          throw new Error('Se requiere conexión a internet para emitir Factura SAR y evitar correlativos duplicados.');
+        }
         if (allocated > endNum) throw new Error(`Rango SAR agotado (${chk.rangeEnd})`);
         folio = `${prefix}${String(allocated).padStart(8, '0')}`;
         settings.currentInvoiceNumber = allocated + 1;
@@ -220,7 +287,7 @@ export function TShirtSarInvoiceTrigger({
       const cleanRtn = customerRtn.replace(/[^0-9A-Za-z-]/g, '').trim().slice(0, 30);
 
       const saleRecord: any = {
-        id: `sale-cgs-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: docType === 'FACTURA' ? deterministicSarSaleId(order.id) : `sale-tkt-cgs-${order.id}-${Date.now()}`,
         folio,
         ...(docType === 'FACTURA' && chk.cai ? { cai: chk.cai } : {}),
         date: nowIso,
@@ -231,29 +298,33 @@ export function TShirtSarInvoiceTrigger({
         total: totalHnl,
         cost: 0,
         paymentMethod,
-        paymentDetails: paymentMethod === 'Efectivo' ? { cash: totalHnl } : paymentMethod === 'Tarjeta' ? { card: totalHnl } : { transfer: totalHnl },
+        paymentDetails: paymentMethod === 'Efectivo' ? { cash: depositHnl } : paymentMethod === 'Tarjeta' ? { card: depositHnl } : { transfer: depositHnl },
         customerName: cleanName.slice(0, 120),
         userId: staff.uid,
         branchId: staff.branchId,
         status: 'active',
         documentType: docType,
         originalQuoteId: `cgs-order:${order.id}`,
-        fulfillmentStatus: 'delivered',
+        fulfillmentStatus: balanceHnl > 0 ? 'pending' : 'delivered',
         shippingDetails: { cgsOrderId: order.id, cgsFolio: folioLabel(order.folio), customerRtn: cleanRtn, notes: `Emitido desde Camisas 3D ${folioLabel(order.folio)}` },
-        isOrder: false,
-        deposit: totalHnl,
-        balance: 0,
-        fulfillmentHistory: [{ status: 'delivered', date: nowIso }],
+        isOrder: balanceHnl > 0,
+        deposit: depositHnl,
+        balance: balanceHnl,
+        fulfillmentHistory: [{ status: balanceHnl > 0 ? 'pending' : 'delivered', date: nowIso }],
         createdAt: nowIso,
         updatedAt: nowIso
       };
 
-      await db_engine.sales.put({ ...saleRecord, _synced: false } as any);
-      await FirebasePosService.pushRecord('sales', saleRecord);
+      const pushed = await FirebasePosService.pushRecord('sales', saleRecord);
+      await db_engine.sales.put({ ...saleRecord, _synced: pushed } as any);
+      if (docType === 'FACTURA' && !pushed) {
+        toast(`⚠️ Factura SAR ${folio} guardada localmente pero pendiente de subir a Firebase.`, 'error');
+      }
 
       if (docType === 'FACTURA') {
         onUpdateOrder(order.id, { sarFolio: folio, sarCai: chk.cai, sarSaleId: saleRecord.id, sarCustomerRtn: cleanRtn, sarIssuedAt: Date.now() });
-        toast(`✅ Factura SAR ${folio} emitida y registrada en Libro SAR`, 'ok');
+        setExistingSale(saleRecord);
+        if (pushed) toast(`✅ Factura SAR ${folio} emitida y registrada en Libro SAR`, 'ok');
       } else {
         onUpdateOrder(order.id, { ticketFolio: folio, ticketSaleId: saleRecord.id, ticketIssuedAt: Date.now() });
         toast(`✅ Recibo sin serie fiscal ${folio} emitido`, 'ok');
@@ -301,7 +372,6 @@ export function TShirtSarInvoiceTrigger({
                   </div>
                   <div className="flex flex-wrap justify-end gap-2">
                     <button type="button" className="btn-ghost text-xs" onClick={() => setOpen(false)}>Cerrar</button>
-                    <button type="button" disabled={submitting} className="rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-800" onClick={() => void handleIssue('TICKET')}>🧾 Recibo Sin Serie Fiscal</button>
                     <button type="button" disabled={submitting} className="btn-primary text-xs" onClick={() => void printDoc(existingSale, existingSale.customerName, existingSale.shippingDetails?.customerRtn || '')}>🖨️ Reimprimir Factura SAR</button>
                   </div>
                 </div>

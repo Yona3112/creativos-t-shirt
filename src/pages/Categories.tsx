@@ -4,6 +4,7 @@ import { Category, ICONS, CompanySettings, User, UserRole } from '../types';
 import { Card, Button, Input, Modal, ConfirmDialog, PasswordConfirmDialog, showToast } from '../components/UIComponents';
 import { db } from '../services/storageService';
 import { logger } from '../services/logger';
+import { escapeHtml, safeImgSrc, safeCssColor } from '../lib/html';
 
 interface CategoriesProps {
     categories: Category[];
@@ -112,13 +113,16 @@ export const Categories: React.FC<CategoriesProps> = ({ categories, onUpdate, se
             messageTemplate: settings.whatsappTemplate || "👋 Hola *{CLIENT_NAME}*, pedido de *{CATALOG_NAME}*:\n\n{ITEMS_LIST}\n\n💰 *TOTAL: {TOTAL}*"
         };
 
+        const safeCatColor = safeCssColor(category.color);
+        const safeIcon = String(category.icon || 'tag').replace(/[^a-z0-9-]/gi, '');
+
         const htmlContent = `
 <!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Catálogo - ${category.name}</title>
+    <title>Catálogo - ${escapeHtml(category.name)}</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
@@ -129,11 +133,11 @@ export const Categories: React.FC<CategoriesProps> = ({ categories, onUpdate, se
       .glass-nav { background: rgba(255, 255, 255, 0.9); backdrop-filter: blur(10px); border-bottom: 1px solid rgba(0,0,0,0.05); }
       .product-image-container { aspect-ratio: 1/1; overflow: hidden; background: #f1f5f9; position: relative; }
       .product-image { width: 100%; height: 100%; object-fit: cover; transition: transform 0.5s ease; }
-      .check-overlay { background: ${category.color}; opacity: 0; transition: opacity 0.2s; }
+      .check-overlay { background: ${safeCatColor}; opacity: 0; transition: opacity 0.2s; }
       .selected .check-overlay { opacity: 0.9; }
       .selected .product-image { transform: scale(1.05); }
       .product-card { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
-      .product-card:hover { transform: translateY(-8px); box-shadow: 0 15px 30px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04); z-index: 10; border-color: ${category.color}40; }
+      .product-card:hover { transform: translateY(-8px); box-shadow: 0 15px 30px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04); z-index: 10; border-color: ${safeCatColor}40; }
       .float-btn { animation: float 3s ease-in-out infinite; }
       @keyframes float { 0% { transform: translateY(0px); } 50% { transform: translateY(-5px); } 100% { transform: translateY(0px); } }
     </style>
@@ -143,15 +147,15 @@ export const Categories: React.FC<CategoriesProps> = ({ categories, onUpdate, se
         <header class="glass-nav sticky top-0 z-30 px-5 py-4 flex flex-col gap-3">
             <div class="flex items-center justify-between">
                 <div class="flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-full flex items-center justify-center text-white shadow-lg" style="background-color: ${category.color}">
-                        <i class="fas fa-${category.icon || 'tag'}"></i>
+                    <div class="w-10 h-10 rounded-full flex items-center justify-center text-white shadow-lg" style="background-color: ${safeCatColor}">
+                        <i class="fas fa-${safeIcon}"></i>
                     </div>
                     <div>
-                        <p class="text-xs font-bold text-gray-400 uppercase tracking-wider leading-none mb-1">${settings.name}</p>
-                        <h1 class="text-xl font-extrabold text-gray-900 leading-none">${category.name}</h1>
+                        <p class="text-xs font-bold text-gray-400 uppercase tracking-wider leading-none mb-1">${escapeHtml(settings.name)}</p>
+                        <h1 class="text-xl font-extrabold text-gray-900 leading-none">${escapeHtml(category.name)}</h1>
                     </div>
                 </div>
-                <a href="https://wa.me/${cleanPhone}" class="w-10 h-10 bg-green-100 rounded-full flex items-center justify-center text-green-600 hover:bg-green-200 transition-colors">
+                <a href="https://wa.me/${escapeHtml(cleanPhone)}" class="w-10 h-10 bg-green-100 rounded-full flex items-center justify-center text-green-600 hover:bg-green-200 transition-colors">
                     <i class="fab fa-whatsapp text-xl"></i>
                 </a>
             </div>
@@ -164,32 +168,37 @@ export const Categories: React.FC<CategoriesProps> = ({ categories, onUpdate, se
 
         <div class="flex-1 overflow-y-auto p-4 pb-32" id="productGrid">
             <div class="grid grid-cols-2 gap-4">
-                ${products.map(p => `
+                ${products.map(p => {
+                    const pid = escapeHtml(String(p.id).replace(/[^a-zA-Z0-9_-]/g, ''));
+                    const pImg = safeImgSrc(p.image);
+                    return `
                 <div class="product-card group relative bg-white rounded-2xl overflow-hidden card-shadow border border-gray-100 cursor-pointer select-none active:scale-95" 
-                     onclick="toggleProduct('${p.id}')" id="card-${p.id}"
-                     data-name="${(p.name || '').toLowerCase()}">
+                     onclick="toggleProduct('${pid}')" id="card-${pid}"
+                     data-name="${escapeHtml((p.name || '').toLowerCase())}"
+                     data-price="${Number(p.price || 0).toFixed(2)}">
                     <div class="product-image-container">
-                        ${p.image ? `<img src="${p.image}" class="product-image" loading="lazy">` : `<div class="w-full h-full flex items-center justify-center text-gray-300"><i class="fas fa-box-open text-3xl opacity-50"></i></div>`}
+                        ${pImg ? `<img src="${escapeHtml(pImg)}" class="product-image" loading="lazy">` : `<div class="w-full h-full flex items-center justify-center text-gray-300"><i class="fas fa-box-open text-3xl opacity-50"></i></div>`}
                         <div class="check-overlay absolute inset-0 flex items-center justify-center text-white font-bold z-10">
                             <div class="flex flex-col items-center"><i class="fas fa-check-circle text-3xl mb-1 shadow-sm"></i><span class="text-xs">Agregado</span></div>
                         </div>
                         ${p.stock <= p.minStock ? `<div class="absolute top-2 left-2 bg-red-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-sm">Pocos</div>` : ''}
                     </div>
                     <div class="p-3">
-                        <div class="flex justify-between items-start mb-1"><h3 class="text-sm font-bold text-gray-900 leading-tight line-clamp-2">${p.name}</h3></div>
-                        <p class="text-[10px] text-gray-400 mb-2 font-mono">${p.code}</p>
+                        <div class="flex justify-between items-start mb-1"><h3 class="text-sm font-bold text-gray-900 leading-tight line-clamp-2">${escapeHtml(p.name)}</h3></div>
+                        <p class="text-[10px] text-gray-400 mb-2 font-mono">${escapeHtml(p.code)}</p>
                         <div class="flex items-end justify-between mt-1">
-                            <span class="text-base font-black text-gray-800">L ${p.price.toFixed(2)}</span>
-                            <div class="hidden items-center gap-2 bg-gray-900 rounded-full px-1 py-0.5" id="controls-${p.id}" onclick="event.stopPropagation()">
-                                <button onclick="updateQty('${p.id}', -1)" class="w-6 h-6 flex items-center justify-center text-white hover:text-gray-300 text-xs font-bold">-</button>
-                                <span id="qty-${p.id}" class="text-white text-xs font-bold w-4 text-center">1</span>
-                                <button onclick="updateQty('${p.id}', 1)" class="w-6 h-6 flex items-center justify-center text-white hover:text-gray-300 text-xs font-bold">+</button>
+                            <span class="text-base font-black text-gray-800">L ${Number(p.price || 0).toFixed(2)}</span>
+                            <div class="hidden items-center gap-2 bg-gray-900 rounded-full px-1 py-0.5" id="controls-${pid}" onclick="event.stopPropagation()">
+                                <button onclick="updateQty('${pid}', -1)" class="w-6 h-6 flex items-center justify-center text-white hover:text-gray-300 text-xs font-bold">-</button>
+                                <span id="qty-${pid}" class="text-white text-xs font-bold w-4 text-center">1</span>
+                                <button onclick="updateQty('${pid}', 1)" class="w-6 h-6 flex items-center justify-center text-white hover:text-gray-300 text-xs font-bold">+</button>
                             </div>
-                            <div class="w-6 h-6 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center group-hover:bg-gray-200 transition-colors" id="add-icon-${p.id}"><i class="fas fa-plus text-xs"></i></div>
+                            <div class="w-6 h-6 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center group-hover:bg-gray-200 transition-colors" id="add-icon-${pid}"><i class="fas fa-plus text-xs"></i></div>
                         </div>
                     </div>
                 </div>
-                `).join('')}
+                `;
+                }).join('')}
             </div>
             <div id="emptyState" class="hidden flex-col items-center justify-center py-10 text-center text-gray-400">
                 <i class="fas fa-search text-4xl mb-3 opacity-30"></i>
@@ -209,7 +218,7 @@ export const Categories: React.FC<CategoriesProps> = ({ categories, onUpdate, se
     </div>
 
     <script>
-        const CONFIG = ${JSON.stringify(catalogConfig)};
+        const CONFIG = ${JSON.stringify(catalogConfig).replace(/</g, '\\u003c')};
         let cart = {};
 
         function filterProducts() {
@@ -234,7 +243,7 @@ export const Categories: React.FC<CategoriesProps> = ({ categories, onUpdate, se
                 card.classList.remove('selected', 'ring-2', 'ring-indigo-500');
                 controls.classList.add('hidden'); controls.classList.remove('flex'); addIcon.classList.remove('hidden');
             } else {
-                const price = parseFloat(card.querySelector('span').innerText.replace('L ', ''));
+                const price = parseFloat(card.getAttribute('data-price') || '0') || 0;
                 const name = card.querySelector('h3').innerText;
                 cart[id] = { id, name, price, qty: 1 };
                 card.classList.add('selected', 'ring-2', 'ring-indigo-500');

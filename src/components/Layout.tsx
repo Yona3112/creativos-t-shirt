@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { User, UserRole, Branch, CompanySettings } from '../types';
+import { User, Branch, CompanySettings } from '../types';
 import { WhatsAppButton, Modal } from './UIComponents';
+import { canAccessPage } from '../lib/permissions';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -105,8 +106,8 @@ const NotificationBell: React.FC<{
 function isInsideInteractiveSwipeExclusion(target: EventTarget | null): boolean {
   let el = target as HTMLElement | null;
   while (el && el !== document.body) {
-    const tag = el.tagName;
-    if (tag === 'CANVAS' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'CANVAS' || tag === 'SVG' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
       return true;
     }
     if (el.dataset?.noSwipe === 'true') return true;
@@ -150,11 +151,7 @@ export const Layout: React.FC<LayoutProps> = ({
     label: string;
   } | null>(null);
 
-  const filteredMenu = MENU_ITEMS.filter((item) => {
-    const restrictedForVendor = ['settings', 'reports', 'branches', 'users', 'sarBooks', 'expenses', 'dashboard'];
-    if (user?.role === UserRole.VENDEDOR && restrictedForVendor.includes(item.id)) return false;
-    return true;
-  });
+  const filteredMenu = MENU_ITEMS.filter((item) => canAccessPage(user?.role, item.id));
 
   const activeTitle =
     MENU_ITEMS.find((i) => i.id === activePage)?.label || settings?.name || 'Creativos Gift';
@@ -228,6 +225,12 @@ export const Layout: React.FC<LayoutProps> = ({
     }
   };
 
+  const handleTouchCancel = () => {
+    swipeRef.current.mode = null;
+    swipeRef.current.triggered = false;
+    setSwipeHint(null);
+  };
+
   const handleTouchEnd = () => {
     const st = swipeRef.current;
     if (st.triggered) {
@@ -243,9 +246,7 @@ export const Layout: React.FC<LayoutProps> = ({
         onGoBack();
       }
     }
-    swipeRef.current.mode = null;
-    swipeRef.current.triggered = false;
-    setSwipeHint(null);
+    handleTouchCancel();
   };
 
   return (
@@ -254,7 +255,7 @@ export const Layout: React.FC<LayoutProps> = ({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      onTouchCancel={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
     >
       {sidebarOpen && (
         <div

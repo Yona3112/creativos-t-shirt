@@ -15,6 +15,14 @@ export interface PosStaffUser extends User {
   firebaseUid?: string;
 }
 
+/** Error definitivo de perfil (inexistente o desactivado): nunca usar sesión en caché. */
+export class StaffProfileDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StaffProfileDeniedError';
+  }
+}
+
 function normalizeRole(raw: unknown): UserRole {
   const s = String(raw || '').trim().toLowerCase();
   return s === 'admin' || s === 'administrador' ? UserRole.ADMIN : UserRole.VENDEDOR;
@@ -54,11 +62,11 @@ export class FirebaseAuthService {
     const fs = getFirebaseDb();
     const snap = await getDoc(doc(fs, 'pos_users', fbUser.uid));
     if (!snap.exists()) {
-      throw new Error('Tu cuenta no tiene un perfil activo en pos_users. Pide al administrador que la habilite.');
+      throw new StaffProfileDeniedError('Tu cuenta no tiene un perfil activo en pos_users. Pide al administrador que la habilite.');
     }
     const data = snap.data() as Record<string, any>;
     if (data.active === false) {
-      throw new Error('Esta cuenta de usuario está desactivada.');
+      throw new StaffProfileDeniedError('Esta cuenta de usuario está desactivada.');
     }
     const profile: PosStaffUser = {
       id: String(data.id || fbUser.uid),
@@ -80,7 +88,22 @@ export class FirebaseAuthService {
     }
     const auth = getFirebaseAuth();
     const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-    return await this.loadStaffProfile(cred.user);
+    try {
+      const profile = await this.loadStaffProfile(cred.user);
+      if (profile.active === false) {
+        throw new StaffProfileDeniedError('Esta cuenta de usuario está desactivada.');
+      }
+      return profile;
+    } catch (err) {
+      // Perfil inexistente, desactivado o ilegible: no dejar la sesión de Firebase abierta.
+      this.persistSession(null);
+      try {
+        await signOut(auth);
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
   }
 
   static async logout(): Promise<void> {
@@ -102,9 +125,21 @@ export class FirebaseAuthService {
       try {
         const profile = await this.loadStaffProfile(fbUser);
         cb(profile);
-      } catch {
+      } catch (err) {
+        if (err instanceof StaffProfileDeniedError) {
+          // Cuenta desactivada / sin perfil: invalidar caché y cerrar sesión, sin fallback offline.
+          this.persistSession(null);
+          try {
+            await signOut(auth);
+          } catch {
+            /* ignore */
+          }
+          cb(null);
+          return;
+        }
+        // Error transitorio (p. ej. sin conexión): permitir sesión en caché del mismo UID si sigue activa.
         const cached = this.getCachedSession();
-        cb(cached && cached.firebaseUid === fbUser.uid ? cached : null);
+        cb(cached && cached.firebaseUid === fbUser.uid && cached.active !== false ? cached : null);
       }
     });
   }

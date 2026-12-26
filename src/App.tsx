@@ -1,13 +1,15 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Layout } from './components/Layout';
 import { Card, Button, ToastContainer, showToast } from './components/UIComponents';
 import { FirebaseAuthService, type PosStaffUser } from './services/firebaseAuthService';
 import { FirebasePosService } from './services/firebasePosService';
 import { db } from './services/storageService';
 import { subscribeToRealtime, unsubscribeFromRealtime, onRealtimeChange } from './services/realtimeService';
+import { NotificationService } from './services/NotificationService';
 import { Toasts } from './tshirt/components/ui';
-import { readSharedCatalogHash } from './tshirt/lib/sharedCatalogHash';
-import { firebaseEngine, initStore } from './tshirt/lib/store';
+import { readSharedCatalogHash, readWebOrderImportHash } from './tshirt/lib/sharedCatalogHash';
+import { firebaseEngine, initStore, useAppState } from './tshirt/lib/store';
+import { canAccessPage, getDefaultPageForRole, isAdminRole } from './lib/permissions';
 import type { Branch, Category, CompanySettings, Consumable, CreditAccount, Customer, Expense, Product, Quote, Sale, User } from './types';
 
 const CustomerCatalogView = lazy(() =>
@@ -34,11 +36,7 @@ const UnifiedSettingsPage = lazy(() => import('./pages/UnifiedModules').then((m)
 const UnifiedCatalog3DPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedCatalog3DPage })));
 const UnifiedWorkshopPage = lazy(() => import('./pages/UnifiedModules').then((m) => ({ default: m.UnifiedWorkshopPage })));
 
-function isPublicStorefrontHash(): boolean {
-  if (typeof window === 'undefined') return false;
-  const h = (window.location.hash || '').toLowerCase();
-  return h.startsWith('#tienda') || h.startsWith('#catalogo') || h.startsWith('#catalog');
-}
+const SENSITIVE_LS_KEYS = ['cgs_mcp_token', 'cgs_mcp_config_v1', 'cgs_boxful_v1'];
 
 export default function App() {
   const [sharedCatalog, setSharedCatalog] = useState(readSharedCatalogHash);
@@ -51,9 +49,13 @@ export default function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  const [activePage, setActivePage] = useState<string>('dashboard');
-  const [pageParams, setPageParams] = useState<any>({});
+  const [activePage, setActivePage] = useState<string>(() => {
+    if (readWebOrderImportHash()) return 'pos';
+    return getDefaultPageForRole(FirebaseAuthService.getCachedSession()?.role);
+  });
+  const [pageParams, setPageParams] = useState<any>(() => (readWebOrderImportHash() ? { tab: 'tshirt' } : {}));
   const [isSyncing, setIsSyncing] = useState(false);
+  const [layoutAlerts, setLayoutAlerts] = useState<Array<{ type: string; message: string; link?: string }>>([]);
 
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
@@ -68,8 +70,18 @@ export default function App() {
   const [currentBranchId, setCurrentBranchId] = useState<string>('main');
   const [loadedQuote, setLoadedQuote] = useState<Quote | null>(null);
 
+  const tshirtState = useAppState();
+  const userRef = React.useRef<PosStaffUser | null>(user);
+  userRef.current = user;
+
   useEffect(() => {
-    const onHash = () => setSharedCatalog(readSharedCatalogHash());
+    const onHash = () => {
+      setSharedCatalog(readSharedCatalogHash());
+      if (readWebOrderImportHash()) {
+        setActivePage('pos');
+        setPageParams({ tab: 'tshirt' });
+      }
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -78,6 +90,9 @@ export default function App() {
     const unsub = FirebaseAuthService.subscribeAuth((u) => {
       setUser(u);
       setAuthReady(true);
+      if (u) {
+        setActivePage((cur) => (canAccessPage(u.role, cur) ? cur : getDefaultPageForRole(u.role)));
+      }
     });
     return unsub;
   }, []);
@@ -126,11 +141,61 @@ export default function App() {
     };
   }, [authReady, user, publicStore, loadLocalPosData]);
 
+  // Refrescar alertas para la campana del menú (filtradas por rol)
+  useEffect(() => {
+    if (!authReady || !user || publicStore) return;
+    let alive = true;
+    const refreshAlerts = async () => {
+      try {
+        const list = await NotificationService.getAllNotifications();
+        if (!alive) return;
+        const mapped = list
+          .filter((n) => !n.action?.page || canAccessPage(user.role, n.action.page))
+          .slice(0, 12)
+          .map((n) => ({
+            type: n.category === 'stock' ? 'stock' : n.category === 'credit' ? 'credit' : 'order',
+            message: `${n.title}: ${n.message}`,
+            link: n.action?.page
+          }));
+        setLayoutAlerts(mapped);
+      } catch {
+        /* ignore */
+      }
+    };
+    void refreshAlerts();
+    const timer = window.setInterval(() => void refreshAlerts(), 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [authReady, user, publicStore, products.length, credits.length, sales.length]);
+
+  const badges = useMemo<Record<string, number>>(() => {
+    const tshirtOrders = (tshirtState.orders || []).filter((o) => !o.deleted && o.status !== 'cancelado');
+    const workshopCount = tshirtOrders.filter((o) => o.status === 'en_produccion').length;
+    const pendingShirts = tshirtOrders.filter((o) => o.status !== 'borrador' && (o.balance || 0) > 0).length;
+    const pendingPos = sales.filter((s) => s.status === 'active' && s.isOrder && s.fulfillmentStatus !== 'delivered').length;
+    const lowPosStock = products.filter((p) => p.active !== false && p.stock <= (p.minStock || 0)).length;
+    return {
+      workshop: workshopCount,
+      orders: pendingShirts + pendingPos,
+      products: lowPosStock
+    };
+  }, [tshirtState.orders, sales, products]);
+
   const [navHistory, setNavHistory] = useState<Array<{ page: string; params: any }>>([]);
   const pageParamsRef = React.useRef<any>(pageParams);
   pageParamsRef.current = pageParams;
 
   const handleNavigate = useCallback((page: string, params?: any) => {
+    const role = userRef.current?.role;
+    if (!canAccessPage(role, page)) {
+      showToast('No tienes permiso para abrir este módulo', 'error');
+      const fallback = getDefaultPageForRole(role);
+      setActivePage(fallback);
+      setPageParams({});
+      return;
+    }
     const nextParams = params || {};
     setActivePage((prevPage) => {
       if (prevPage !== page) {
@@ -147,16 +212,22 @@ export default function App() {
   }, []);
 
   const handleGoBack = useCallback(() => {
+    const role = userRef.current?.role;
+    const home = getDefaultPageForRole(role);
     setNavHistory((hist) => {
-      if (hist.length === 0) {
-        setActivePage((cur) => (cur !== 'dashboard' ? 'dashboard' : cur));
-        setPageParams({});
-        return hist;
+      let nextHist = hist;
+      while (nextHist.length > 0) {
+        const prev = nextHist[nextHist.length - 1];
+        nextHist = nextHist.slice(0, -1);
+        if (canAccessPage(role, prev.page)) {
+          setActivePage(prev.page);
+          setPageParams(prev.params || {});
+          return nextHist;
+        }
       }
-      const prev = hist[hist.length - 1];
-      setActivePage(prev.page);
-      setPageParams(prev.params || {});
-      return hist.slice(0, -1);
+      setActivePage((cur) => (cur !== home ? home : cur));
+      setPageParams({});
+      return [];
     });
   }, []);
 
@@ -177,6 +248,10 @@ export default function App() {
       const profile = await FirebaseAuthService.login(email, password);
       setUser(profile);
       setPassword('');
+      const targetPage = readWebOrderImportHash() ? 'pos' : getDefaultPageForRole(profile.role);
+      setActivePage(targetPage);
+      setPageParams(readWebOrderImportHash() ? { tab: 'tshirt' } : {});
+      setNavHistory([]);
       showToast(`Bienvenido, ${profile.name}`, 'success');
     } catch (err: any) {
       setLoginError(err?.message || 'Credenciales inválidas.');
@@ -188,9 +263,16 @@ export default function App() {
   const handleLogout = async () => {
     await firebaseEngine.stop();
     await FirebaseAuthService.logout();
+    try {
+      for (const k of SENSITIVE_LS_KEYS) localStorage.removeItem(k);
+    } catch {
+      /* ignore */
+    }
     setUser(null);
     setNavHistory([]);
-    setActivePage('dashboard');
+    setLayoutAlerts([]);
+    setActivePage('pos');
+    setPageParams({});
   };
 
   if (sharedCatalog) {
@@ -258,7 +340,7 @@ export default function App() {
             </Button>
           </form>
           <p className="mt-6 text-center text-[11px] font-medium text-slate-400">
-            © 2026 Creativos Gift Shop • Sistema Unificado v2.2
+            © 2026 Creativos Gift Shop • Sistema Unificado v2.4
           </p>
         </Card>
         <ToastContainer />
@@ -268,6 +350,9 @@ export default function App() {
 
   const currentBranch = branches.find((b) => b.id === currentBranchId) || branches[0] || null;
   const safeSettings = settings || ({} as CompanySettings);
+  const roleHome = getDefaultPageForRole(user.role);
+  const effectivePage = canAccessPage(user.role, activePage) ? activePage : roleHome;
+  const isAdmin = isAdminRole(user.role);
 
   return (
     <>
@@ -278,10 +363,12 @@ export default function App() {
         settings={settings}
         onLogout={handleLogout}
         onChangeBranch={setCurrentBranchId}
-        activePage={activePage}
-        onNavigate={(p) => handleNavigate(p)}
-        canGoBack={navHistory.length > 0 || activePage !== 'dashboard'}
+        activePage={effectivePage}
+        onNavigate={(p) => handleNavigate(p, p === 'settings' ? { tab: 'business' } : undefined)}
+        canGoBack={navHistory.length > 0 || effectivePage !== roleHome}
         onGoBack={handleGoBack}
+        badges={badges}
+        alerts={layoutAlerts}
         onManualUpload={async () => {
           setIsSyncing(true);
           const res = await FirebasePosService.syncAll(false);
@@ -298,7 +385,7 @@ export default function App() {
         isSyncing={isSyncing}
       >
         <Suspense fallback={<div className="py-16 text-center text-sm font-bold text-slate-500">Cargando…</div>}>
-          {activePage === 'dashboard' && (
+          {effectivePage === 'dashboard' && isAdmin && (
             <Dashboard
               products={products}
               sales={sales}
@@ -309,7 +396,7 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {activePage === 'pos' && (
+          {effectivePage === 'pos' && (
             <UnifiedSellPage
               initialTab={pageParams.tab || 'tshirt'}
               products={products}
@@ -325,9 +412,10 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {activePage === 'products' && (
+          {effectivePage === 'products' && (
             <UnifiedInventoryPage
               initialTab={pageParams.tab || 'tshirt'}
+              initialFilter={pageParams.filter}
               products={products}
               sales={sales}
               categories={categories}
@@ -338,21 +426,22 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {activePage === 'orders' && (
+          {effectivePage === 'orders' && (
             <UnifiedOrdersPage
               initialTab={pageParams.tab || 'tshirt'}
               sales={sales}
               customers={customers}
               categories={categories}
               settings={safeSettings}
+              user={user}
               onUpdate={() => void loadLocalPosData()}
               onNavigate={handleNavigate}
             />
           )}
-          {activePage === 'catalog3d' && <UnifiedCatalog3DPage onNavigate={handleNavigate} />}
-          {activePage === 'workshop' && <UnifiedWorkshopPage onNavigate={handleNavigate} />}
-          {activePage === 'calendar' && <ProductionCalendar sales={sales} onNavigate={handleNavigate} />}
-          {activePage === 'customers' && (
+          {effectivePage === 'catalog3d' && <UnifiedCatalog3DPage onNavigate={handleNavigate} />}
+          {effectivePage === 'workshop' && <UnifiedWorkshopPage onNavigate={handleNavigate} />}
+          {effectivePage === 'calendar' && <ProductionCalendar sales={sales} onNavigate={handleNavigate} />}
+          {effectivePage === 'customers' && (
             <UnifiedCustomersPage
               initialTab={pageParams.tab || 'consolidated'}
               customers={customers}
@@ -362,10 +451,12 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {activePage === 'cashCut' && <CashCut />}
-          {activePage === 'expenses' && <Expenses user={user} onUpdate={() => void loadLocalPosData()} settings={safeSettings} />}
-          {activePage === 'credits' && <Credits settings={safeSettings} />}
-          {activePage === 'salesHistory' && (
+          {effectivePage === 'cashCut' && <CashCut user={user} branchId={currentBranchId} />}
+          {effectivePage === 'expenses' && isAdmin && (
+            <Expenses user={user} onUpdate={() => void loadLocalPosData()} settings={safeSettings} />
+          )}
+          {effectivePage === 'credits' && <Credits settings={safeSettings} />}
+          {effectivePage === 'salesHistory' && (
             <SalesHistory
               sales={sales}
               customers={customers}
@@ -380,7 +471,7 @@ export default function App() {
               settings={safeSettings}
             />
           )}
-          {activePage === 'reports' && (
+          {effectivePage === 'reports' && isAdmin && (
             <UnifiedReportsPage
               initialTab={pageParams.tab || 'consolidated'}
               sales={sales}
@@ -391,12 +482,12 @@ export default function App() {
               onNavigate={handleNavigate}
             />
           )}
-          {activePage === 'sarBooks' && <SARBooks />}
-          {activePage === 'promotions' && <Promotions />}
-          {activePage === 'users' && <Users />}
-          {activePage === 'branches' && <Branches />}
-          {activePage === 'settings' && (
-            <UnifiedSettingsPage initialTab={pageParams.tab || 'tshirt'} onUpdate={() => void loadLocalPosData()} />
+          {effectivePage === 'sarBooks' && isAdmin && <SARBooks />}
+          {effectivePage === 'promotions' && isAdmin && <Promotions />}
+          {effectivePage === 'users' && isAdmin && <Users />}
+          {effectivePage === 'branches' && isAdmin && <Branches />}
+          {effectivePage === 'settings' && isAdmin && (
+            <UnifiedSettingsPage initialTab={pageParams.tab || 'store'} onUpdate={() => void loadLocalPosData()} />
           )}
         </Suspense>
       </Layout>

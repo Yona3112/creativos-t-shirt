@@ -4,6 +4,7 @@ import { Product, Category, User, UserRole, CompanySettings, ComboItem, Sale } f
 import { Button, Input, Card, Modal, useDebounce, Pagination, PasswordConfirmDialog, showToast } from '../components/UIComponents';
 import { db } from '../services/storageService';
 import { PrinterService } from '../services/printerService';
+import { escapeHtml, safeImgSrc, safeCssColor, jsString } from '../lib/html';
 import { GoogleGenAI } from "@google/genai";
 
 import { Categories } from './Categories';
@@ -239,8 +240,9 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
 
         const storeName = settings?.name || 'Mi Tienda';
         const phone = settings?.whatsappNumber || '';
-        const themeColor = settings?.themeColor || '#e62e8a';
-        const logo = settings?.logo || '';
+        const themeColor = safeCssColor(settings?.themeColor || '#e62e8a');
+        const logo = safeImgSrc(settings?.logo);
+        const cleanPhone = phone.replace(/\D/g, '');
 
         const html = `
 <!DOCTYPE html>
@@ -248,7 +250,7 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Menú Digital - ${storeName}</title>
+    <title>Menú Digital - ${escapeHtml(storeName)}</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
@@ -329,8 +331,8 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
 </head>
 <body>
     <header>
-        ${logo ? `<img src="${logo}" class="header-logo">` : ''}
-        <h1>${storeName}</h1>
+        ${logo ? `<img src="${escapeHtml(logo)}" class="header-logo">` : ''}
+        <h1>${escapeHtml(storeName)}</h1>
         <p>Catálogo Digital de Productos</p>
     </header>
 
@@ -343,26 +345,29 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
             const cat = categories.find(c => c.id === catId);
             const catProds = selectedProducts.filter(p => p.categoryId === catId);
             return `
-                <section class="category-section" data-cat="${cat?.name || 'Otros'}">
+                <section class="category-section" data-cat="${escapeHtml(cat?.name || 'Otros')}">
                     <h2 class="category-title">
-                        <i class="fas fa-tag"></i> ${cat?.name || 'Otros'}
+                        <i class="fas fa-tag"></i> ${escapeHtml(cat?.name || 'Otros')}
                     </h2>
                     <div class="products-grid">
-                        ${catProds.map(p => `
-                            <div class="product-card" data-name="${p.name.toLowerCase()}" onclick="orderProduct('${p.name}', '${p.price.toFixed(2)}', '${p.code}')">
+                        ${catProds.map(p => {
+                            const pImg = safeImgSrc(p.image);
+                            return `
+                            <div class="product-card" data-name="${escapeHtml(p.name.toLowerCase())}" data-pname="${escapeHtml(p.name)}" data-price="${Number(p.price || 0).toFixed(2)}" data-code="${escapeHtml(p.code)}">
                                 <div class="img-container">
-                                    ${p.image ? `<img src="${p.image}" class="product-img" loading="lazy">` : `<div class="no-img"><i class="fas fa-box"></i></div>`}
+                                    ${pImg ? `<img src="${escapeHtml(pImg)}" class="product-img" loading="lazy">` : `<div class="no-img"><i class="fas fa-box"></i></div>`}
                                 </div>
                                 <div class="product-info">
-                                    <h3 class="product-name">${p.name}</h3>
-                                    ${p.description ? `<p style="font-size: 0.7rem; color: #64748b; margin-top: -4px; margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.1;">${p.description}</p>` : ''}
-                                    <p class="product-price">L ${p.price.toFixed(2)}</p>
-                                    <button class="order-btn">
+                                    <h3 class="product-name">${escapeHtml(p.name)}</h3>
+                                    ${p.description ? `<p style="font-size: 0.7rem; color: #64748b; margin-top: -4px; margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.1;">${escapeHtml(p.description)}</p>` : ''}
+                                    <p class="product-price">L ${Number(p.price || 0).toFixed(2)}</p>
+                                    <button class="order-btn" type="button">
                                         <i class="fab fa-whatsapp"></i> Pedir Ahora
                                     </button>
                                 </div>
                             </div>
-                        `).join('')}
+                        `;
+                        }).join('')}
                     </div>
                 </section>
             `;
@@ -375,15 +380,14 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
         <p>Prueba con otros términos</p>
     </div>
 
-    ${phone ? `<a href="https://api.whatsapp.com/send?phone=${phone.replace(/\D/g, '')}" class="fab-contact" target="_blank"><i class="fab fa-whatsapp"></i></a>` : ''}
+    ${cleanPhone ? `<a href="https://api.whatsapp.com/send?phone=${escapeHtml(cleanPhone)}" class="fab-contact" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i></a>` : ''}
 
     <footer>
-        <p>© ${new Date().getFullYear()} ${storeName} • Catálogo Digital Interactivo</p>
+        <p>© ${new Date().getFullYear()} ${escapeHtml(storeName)} • Catálogo Digital Interactivo</p>
     </footer>
 
     <script>
         const searchInput = document.getElementById('searchInput');
-        const cards = document.querySelectorAll('.product-card');
         const sections = document.querySelectorAll('.category-section');
         const emptyState = document.getElementById('emptyState');
 
@@ -396,7 +400,7 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
                 let sectionHasResults = false;
 
                 sectionCards.forEach(card => {
-                    const name = card.getAttribute('data-name');
+                    const name = card.getAttribute('data-name') || '';
                     if (name.includes(term)) {
                         card.style.display = 'flex';
                         sectionHasResults = true;
@@ -412,11 +416,16 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
             emptyState.style.display = hasResults ? 'none' : 'block';
         });
 
-        function orderProduct(name, price, code) {
-            const phone = '${phone.replace(/\D/g, '')}';
-            const message = encodeURIComponent('¡Hola! 👋 Me interesa este producto del catálogo:\\n\\n📦 *' + name + '*\\n💰 Precio: L ' + price + '\\n🔢 Código: ' + code + '\\n\\n¿Tienen disponibilidad?');
-            window.open('https://api.whatsapp.com/send?phone=' + phone + '&text=' + message, '_blank');
-        }
+        document.querySelectorAll('.product-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const name = card.getAttribute('data-pname') || '';
+                const price = card.getAttribute('data-price') || '0.00';
+                const code = card.getAttribute('data-code') || '';
+                const phone = ${jsString(cleanPhone)};
+                const message = encodeURIComponent('¡Hola! 👋 Me interesa este producto del catálogo:\\n\\n📦 *' + name + '*\\n💰 Precio: L ' + price + '\\n🔢 Código: ' + code + '\\n\\n¿Tienen disponibilidad?');
+                window.open('https://api.whatsapp.com/send?phone=' + phone + '&text=' + message, '_blank', 'noopener,noreferrer');
+            });
+        });
     </script>
 </body>
 </html>`;
@@ -447,111 +456,105 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
         const storeName = settings?.name || 'Mi Tienda';
         const message = `🛍️ *¡Hola! Me interesa este producto:*\n\n📦 *${product.name}*\n${product.description ? `📝 _${product.description}_\n` : ''}💰 Precio: *L ${product.price.toFixed(2)}*\n🔢 Código: \`${product.code}\`\n\n_¿Tienen disponibilidad en ${storeName}?_`;
         const encodedMessage = encodeURIComponent(message);
-        window.open(`https://api.whatsapp.com/send?text=${encodedMessage}`, '_blank');
+        window.open(`https://api.whatsapp.com/send?text=${encodedMessage}`, '_blank', 'noopener,noreferrer');
     };
 
     const printBarcode = (product: Product) => {
         const storeName = settings?.name || 'Mi Tienda';
-        const w = settings?.barcodeWidth || 50;
-        const h = settings?.barcodeHeight || 25;
+        const w = Number(settings?.barcodeWidth) || 50;
+        const h = Number(settings?.barcodeHeight) || 25;
         const showLogo = settings?.showLogoOnBarcode || false;
-        const logoSize = settings?.barcodeLogoSize || 10;
+        const logoSize = Number(settings?.barcodeLogoSize) || 10;
+        const logoSrc = safeImgSrc(settings?.logo);
 
-        const win = PrinterService.openPrintWindow('Etiqueta Código de Barras');
-        if (win) {
-            win.document.write(`
-                <html>
-                <head>
-                    <title>Imprimir Código - ${product.code}</title>
-                    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
-                    <style>
-                        @page { size: ${w}mm ${h}mm; margin: 0; }
-                        body { 
-                            width: ${w}mm; 
-                            height: ${h}mm; 
-                            margin: 0; 
-                            padding: 2mm;
-                            display: flex; 
-                            flex-direction: column; 
-                            align-items: center; 
-                            justify-content: center; 
-                            font-family: sans-serif;
-                            overflow: hidden;
-                            box-sizing: border-box;
-                        }
-                        .ticket { 
-                            width: 100%; 
-                            height: 100%;
-                            display: flex;
-                            flex-direction: column;
-                            justify-content: space-between;
-                            align-items: center;
-                            text-align: center; 
-                        }
-                        .header-row {
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            gap: 2mm;
-                            width: 100%;
-                        }
-                        .store-logo {
-                            width: ${logoSize}mm;
-                            height: ${logoSize}mm;
-                            object-fit: contain;
-                        }
-                        .store-info {
-                            display: flex;
-                            flex-direction: column;
-                            align-items: center;
-                        }
-                        .store-name { font-size: 6px; font-weight: bold; margin: 0; text-transform: uppercase; color: #000; }
-                        h2 { font-size: 8px; margin: 1px 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; width: 100%; font-weight: bold; color: #000; }
-                        #barcode { width: 100% !important; height: ${h * 0.4}mm !important; }
-                        .price { font-size: 9px; font-weight: bold; margin-top: 1px; color: #000; }
-                        
-                        @media screen {
-                            body { background: #f0f0f0; padding: 20px; width: auto; height: auto; }
-                            .ticket { background: white; width: ${w}mm; height: ${h}mm; padding: 2mm; margin: 0 auto; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
-                        }
-                    </style>
-                </head>
-                <body>
-                    <div class="ticket">
-                        <div class="header-row">
-                            ${(showLogo && settings?.logo) ? `<img src="${settings.logo}" class="store-logo" />` : ''}
-                            <div class="store-info">
-                                <p class="store-name">${storeName}</p>
-                                <h2>${product.name}</h2>
-                            </div>
+        const html = `
+            <html>
+            <head>
+                <meta charset="UTF-8">
+                <title>Imprimir Código - ${escapeHtml(product.code)}</title>
+                <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+                <style>
+                    @page { size: ${w}mm ${h}mm; margin: 0; }
+                    body { 
+                        width: ${w}mm; 
+                        height: ${h}mm; 
+                        margin: 0; 
+                        padding: 2mm;
+                        display: flex; 
+                        flex-direction: column; 
+                        align-items: center; 
+                        justify-content: center; 
+                        font-family: sans-serif;
+                        overflow: hidden;
+                        box-sizing: border-box;
+                    }
+                    .ticket { 
+                        width: 100%; 
+                        height: 100%;
+                        display: flex;
+                        flex-direction: column;
+                        justify-content: space-between;
+                        align-items: center;
+                        text-align: center; 
+                    }
+                    .header-row {
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                        gap: 2mm;
+                        width: 100%;
+                    }
+                    .store-logo {
+                        width: ${logoSize}mm;
+                        height: ${logoSize}mm;
+                        object-fit: contain;
+                    }
+                    .store-info {
+                        display: flex;
+                        flex-direction: column;
+                        align-items: center;
+                    }
+                    .store-name { font-size: 6px; font-weight: bold; margin: 0; text-transform: uppercase; color: #000; }
+                    h2 { font-size: 8px; margin: 1px 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; width: 100%; font-weight: bold; color: #000; }
+                    #barcode { width: 100% !important; height: ${h * 0.4}mm !important; }
+                    .price { font-size: 9px; font-weight: bold; margin-top: 1px; color: #000; }
+                    
+                    @media screen {
+                        body { background: #f0f0f0; padding: 20px; width: auto; height: auto; }
+                        .ticket { background: white; width: ${w}mm; height: ${h}mm; padding: 2mm; margin: 0 auto; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
+                    }
+                </style>
+            </head>
+            <body>
+                <div class="ticket">
+                    <div class="header-row">
+                        ${(showLogo && logoSrc) ? `<img src="${escapeHtml(logoSrc)}" class="store-logo" />` : ''}
+                        <div class="store-info">
+                            <p class="store-name">${escapeHtml(storeName)}</p>
+                            <h2>${escapeHtml(product.name)}</h2>
                         </div>
-                        <svg id="barcode"></svg>
-                        <div class="price">L ${product.price.toFixed(2)}</div>
                     </div>
-                    <script>
-                        try {
-                            JsBarcode("#barcode", "${product.code}", {
-                                format: "CODE128",
-                                width: 2,
-                                height: 40,
-                                displayValue: true,
-                                fontSize: 10,
-                                margin: 0
-                            });
-                            // Add print toolbar
-                            const toolbar = document.createElement('div');
-                            toolbar.id = 'print-toolbar';
-                            toolbar.innerHTML = '<style>#print-toolbar{position:fixed;top:0;left:0;right:0;background:linear-gradient(135deg,#667eea,#764ba2);padding:12px 20px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 2px 10px rgba(0,0,0,0.2);z-index:9999}@media print{#print-toolbar{display:none!important}}body{padding-top:60px!important}</style><span style="color:white;font-weight:bold;font-size:14px">📋 Previsualización - Etiqueta</span><div style="display:flex;gap:10px"><button onclick="document.getElementById(\'print-toolbar\').style.display=\'none\';window.print();document.getElementById(\'print-toolbar\').style.display=\'flex\';" style="background:white;color:#667eea;border:none;padding:8px 20px;border-radius:6px;font-weight:bold;cursor:pointer">🖨️ Imprimir</button><button onclick="window.close();" style="background:rgba(255,255,255,0.2);color:white;border:1px solid rgba(255,255,255,0.3);padding:8px 16px;border-radius:6px;cursor:pointer">✕ Cerrar</button></div>';
-                            document.body.insertBefore(toolbar, document.body.firstChild);
-                        } catch(e) {
-                            document.body.innerHTML = "Error generating barcode: " + e.message;
-                        }
-                    </script>
-                </body>
-                </html>
-            `);
-            win.document.close();
-        }
+                    <svg id="barcode"></svg>
+                    <div class="price">L ${Number(product.price || 0).toFixed(2)}</div>
+                </div>
+                <script>
+                    try {
+                        JsBarcode("#barcode", ${jsString(product.code)}, {
+                            format: "CODE128",
+                            width: 2,
+                            height: 40,
+                            displayValue: true,
+                            fontSize: 10,
+                            margin: 0
+                        });
+                    } catch(e) {
+                        document.body.textContent = "Error generating barcode: " + (e && e.message ? e.message : e);
+                    }
+                </script>
+            </body>
+            </html>
+        `;
+        PrinterService.printHTML(html, 'Etiqueta Código de Barras');
     };
 
     // Multi-label printing
@@ -569,72 +572,66 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
         if (!labelProduct) return;
 
         const storeName = settings?.name || 'Mi Tienda';
-        const w = settings?.barcodeWidth || 50;
-        const h = settings?.barcodeHeight || 25;
+        const w = Number(settings?.barcodeWidth) || 50;
+        const h = Number(settings?.barcodeHeight) || 25;
         const showLogo = settings?.showLogoOnBarcode || false;
-        const logoSize = settings?.barcodeLogoSize || 10;
-        const cols = 3; // Labels per row
-        const rows = Math.ceil(labelCount / cols);
+        const logoSize = Number(settings?.barcodeLogoSize) || 10;
+        const logoSrc = safeImgSrc(settings?.logo);
+        const safeCount = Math.max(1, Math.min(200, Math.floor(Number(labelCount) || 1)));
+        const cols = 3;
 
-        const win = PrinterService.openPrintWindow('Lote Etiquetas Código de Barras');
-        if (win) {
-            win.document.write(`
-                <html>
-                <head>
-                    <title>Imprimir ${labelCount} Etiquetas - ${labelProduct.code}</title>
-                    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
-                    <style>
-                        @page { margin: 5mm; }
-                        body { font-family: sans-serif; margin: 0; padding: 5mm; }
-                        .labels-grid { display: grid; grid-template-columns: repeat(${cols}, ${w}mm); gap: 2mm; }
-                        .label { 
-                            width: ${w}mm; height: ${h}mm; 
-                            border: 1px dashed #ccc;
-                            display: flex; flex-direction: column;
-                            align-items: center; justify-content: center;
-                            text-align: center; padding: 1mm;
-                            box-sizing: border-box; page-break-inside: avoid;
+        const html = `
+            <html>
+            <head>
+                <meta charset="UTF-8">
+                <title>Imprimir ${safeCount} Etiquetas - ${escapeHtml(labelProduct.code)}</title>
+                <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+                <style>
+                    @page { margin: 5mm; }
+                    body { font-family: sans-serif; margin: 0; padding: 5mm; }
+                    .labels-grid { display: grid; grid-template-columns: repeat(${cols}, ${w}mm); gap: 2mm; }
+                    .label { 
+                        width: ${w}mm; height: ${h}mm; 
+                        border: 1px dashed #ccc;
+                        display: flex; flex-direction: column;
+                        align-items: center; justify-content: center;
+                        text-align: center; padding: 1mm;
+                        box-sizing: border-box; page-break-inside: avoid;
+                    }
+                    .store-name { font-size: 6px; font-weight: bold; margin: 0; text-transform: uppercase; }
+                    .product-name { font-size: 8px; font-weight: bold; margin: 1px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+                    svg { max-width: 100% !important; height: ${h * 0.4}mm !important; }
+                    .price { font-size: 9px; font-weight: bold; }
+                    .store-logo { width: ${logoSize}mm; height: ${logoSize}mm; object-fit: contain; }
+                    @media print { .label { border: none; } }
+                </style>
+            </head>
+            <body>
+                <div class="labels-grid">
+                    ${Array(safeCount).fill(0).map((_, i) => `
+                        <div class="label">
+                            ${(showLogo && logoSrc) ? `<img src="${escapeHtml(logoSrc)}" class="store-logo" />` : ''}
+                            <p class="store-name">${escapeHtml(storeName)}</p>
+                            <p class="product-name">${escapeHtml(labelProduct.name)}</p>
+                            <svg id="barcode-${i}"></svg>
+                            <div class="price">L ${Number(labelProduct.price || 0).toFixed(2)}</div>
+                        </div>
+                    `).join('')}
+                </div>
+                <script>
+                    try {
+                        for (let i = 0; i < ${safeCount}; i++) {
+                            JsBarcode("#barcode-" + i, ${jsString(labelProduct.code)}, {
+                                format: "CODE128", width: 1.5, height: 30,
+                                displayValue: true, fontSize: 8, margin: 0
+                            });
                         }
-                        .store-name { font-size: 6px; font-weight: bold; margin: 0; text-transform: uppercase; }
-                        .product-name { font-size: 8px; font-weight: bold; margin: 1px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
-                        svg { max-width: 100% !important; height: ${h * 0.4}mm !important; }
-                        .price { font-size: 9px; font-weight: bold; }
-                        .store-logo { width: ${logoSize}mm; height: ${logoSize}mm; object-fit: contain; }
-                        @media print { .label { border: none; } }
-                    </style>
-                </head>
-                <body>
-                    <div class="labels-grid">
-                        ${Array(labelCount).fill(0).map((_, i) => `
-                            <div class="label">
-                                ${(showLogo && settings?.logo) ? `<img src="${settings.logo}" class="store-logo" />` : ''}
-                                <p class="store-name">${storeName}</p>
-                                <p class="product-name">${labelProduct.name}</p>
-                                <svg id="barcode-${i}"></svg>
-                                <div class="price">L ${labelProduct.price.toFixed(2)}</div>
-                            </div>
-                        `).join('')}
-                    </div>
-                    <script>
-                        try {
-                            for (let i = 0; i < ${labelCount}; i++) {
-                                JsBarcode("#barcode-" + i, "${labelProduct.code}", {
-                                    format: "CODE128", width: 1.5, height: 30,
-                                    displayValue: true, fontSize: 8, margin: 0
-                                });
-                            }
-                            // Add print toolbar
-                            const toolbar = document.createElement('div');
-                            toolbar.id = 'print-toolbar';
-                            toolbar.innerHTML = '<style>#print-toolbar{position:fixed;top:0;left:0;right:0;background:linear-gradient(135deg,#667eea,#764ba2);padding:12px 20px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 2px 10px rgba(0,0,0,0.2);z-index:9999}@media print{#print-toolbar{display:none!important}}body{padding-top:60px!important}</style><span style="color:white;font-weight:bold;font-size:14px">📋 Previsualización - ${labelCount} Etiquetas</span><div style="display:flex;gap:10px"><button onclick="document.getElementById(\'print-toolbar\').style.display=\'none\';window.print();document.getElementById(\'print-toolbar\').style.display=\'flex\';" style="background:white;color:#667eea;border:none;padding:8px 20px;border-radius:6px;font-weight:bold;cursor:pointer">🖨️ Imprimir</button><button onclick="window.close();" style="background:rgba(255,255,255,0.2);color:white;border:1px solid rgba(255,255,255,0.3);padding:8px 16px;border-radius:6px;cursor:pointer">✕ Cerrar</button></div>';
-                            document.body.insertBefore(toolbar, document.body.firstChild);
-                        } catch(e) { document.body.innerHTML = "Error: " + e.message; }
-                    </script>
-                </body>
-                </html>
-            `);
-            win.document.close();
-        }
+                    } catch(e) { document.body.textContent = "Error: " + (e && e.message ? e.message : e); }
+                </script>
+            </body>
+            </html>
+        `;
+        PrinterService.printHTML(html, 'Lote Etiquetas Código de Barras');
         setLabelModalOpen(false);
     };
 
@@ -970,31 +967,32 @@ export const Products: React.FC<ProductsProps> = ({ products, sales, categories,
                                             p.type !== 'combo' &&
                                             (p.name.toLowerCase().includes(term) || p.code.toLowerCase().includes(term))
                                         ).slice(0, 5);
-                                        // Simple dropdown logic (manual UI)
                                         const dropdown = document.getElementById('combo-search-results');
                                         if (dropdown) {
-                                            dropdown.innerHTML = results.map(r => `
-                                                <button type="button" onclick="window.addComboItem('${r.id}')" class="w-full text-left p-2 hover:bg-primary/10 text-xs font-bold border-b last:border-0 truncate flex justify-between">
-                                                    <span>${r.name}</span>
-                                                    <span class="text-gray-400">L ${r.price}</span>
-                                                </button>
-                                            `).join('');
+                                            dropdown.replaceChildren();
+                                            for (const r of results) {
+                                                const btn = document.createElement('button');
+                                                btn.type = 'button';
+                                                btn.className = 'w-full text-left p-2 hover:bg-primary/10 text-xs font-bold border-b last:border-0 truncate flex justify-between';
+                                                const nameSpan = document.createElement('span');
+                                                nameSpan.textContent = r.name;
+                                                const priceSpan = document.createElement('span');
+                                                priceSpan.className = 'text-gray-400';
+                                                priceSpan.textContent = `L ${Number(r.price || 0).toFixed(2)}`;
+                                                btn.appendChild(nameSpan);
+                                                btn.appendChild(priceSpan);
+                                                btn.addEventListener('click', () => {
+                                                    window.dispatchEvent(new CustomEvent('add-combo-item', { detail: { id: r.id } }));
+                                                    dropdown.style.display = 'none';
+                                                });
+                                                dropdown.appendChild(btn);
+                                            }
                                             dropdown.style.display = results.length > 0 ? 'block' : 'none';
                                         }
                                     }}
                                 />
                                 <div id="combo-search-results" className="absolute top-full left-0 right-0 bg-white border rounded-xl shadow-xl z-[100] mt-1 hidden max-h-40 overflow-y-auto"></div>
                             </div>
-                            <script>
-                                {`
-                                    window.addComboItem = (id) => {
-                                        const event = new CustomEvent('add-combo-item', { detail: { id } });
-                                        window.dispatchEvent(event);
-                                        const dropdown = document.getElementById('combo-search-results');
-                                        if (dropdown) dropdown.style.display = 'none';
-                                    }
-                                `}
-                            </script>
                         </div>
                     )}
 

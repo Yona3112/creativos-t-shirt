@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useAppState } from '../tshirt/lib/store';
 import type { Section } from '../tshirt/lib/types';
 import {
@@ -106,6 +106,9 @@ export function mapTShirtSectionToAppPage(section: Section): { page: string; par
 
 export const UnifiedSellPage: React.FC<any> = ({ initialTab = 'tshirt', onNavigate, ...posProps }) => {
   const [tab, setTab] = useState<string>(initialTab === 'pos' ? 'pos' : 'tshirt');
+  useEffect(() => {
+    setTab(initialTab === 'pos' ? 'pos' : 'tshirt');
+  }, [initialTab]);
   const navTShirt = (s: Section) => {
     const mapped = mapTShirtSectionToAppPage(s);
     onNavigate?.(mapped.page, mapped.params);
@@ -134,12 +137,13 @@ export const UnifiedSellPage: React.FC<any> = ({ initialTab = 'tshirt', onNaviga
   );
 };
 
-export const UnifiedInventoryPage: React.FC<any> = ({ initialTab = 'tshirt', onNavigate, ...posProps }) => {
-  const [tab, setTab] = useState<string>(initialTab === 'pos' ? 'pos' : 'tshirt');
-  const navTShirt = (s: Section) => {
-    const mapped = mapTShirtSectionToAppPage(s);
-    onNavigate?.(mapped.page, mapped.params);
-  };
+export const UnifiedInventoryPage: React.FC<any> = ({ initialTab = 'tshirt', initialFilter, onNavigate, ...posProps }) => {
+  const resolveInvTab = (t?: string, f?: string) =>
+    t === 'pos' || t === 'consumables' || f === 'lowStock' ? 'pos' : 'tshirt';
+  const [tab, setTab] = useState<string>(() => resolveInvTab(initialTab, initialFilter));
+  useEffect(() => {
+    setTab(resolveInvTab(initialTab, initialFilter));
+  }, [initialTab, initialFilter]);
   return (
     <div className="space-y-4">
       <TabBar
@@ -157,7 +161,11 @@ export const UnifiedInventoryPage: React.FC<any> = ({ initialTab = 'tshirt', onN
             <TShirtInventory />
           </div>
         ) : (
-          <PosProducts {...posProps} />
+          <PosProducts
+            {...posProps}
+            initialTab={initialTab === 'consumables' ? 'consumables' : undefined}
+            initialFilter={initialFilter}
+          />
         )}
       </Suspense>
     </div>
@@ -166,6 +174,9 @@ export const UnifiedInventoryPage: React.FC<any> = ({ initialTab = 'tshirt', onN
 
 export const UnifiedOrdersPage: React.FC<any> = ({ initialTab = 'tshirt', onNavigate, ...posProps }) => {
   const [tab, setTab] = useState<string>(initialTab === 'pos' ? 'pos' : 'tshirt');
+  useEffect(() => {
+    setTab(initialTab === 'pos' ? 'pos' : 'tshirt');
+  }, [initialTab]);
   const navTShirt = (s: Section) => {
     const mapped = mapTShirtSectionToAppPage(s);
     onNavigate?.(mapped.page, mapped.params);
@@ -197,6 +208,9 @@ export const UnifiedOrdersPage: React.FC<any> = ({ initialTab = 'tshirt', onNavi
 export const UnifiedCustomersPage: React.FC<any> = ({ initialTab = 'consolidated', onNavigate, ...posProps }) => {
   const tshirtState = useAppState();
   const [tab, setTab] = useState<string>(initialTab || 'consolidated');
+  useEffect(() => {
+    setTab(initialTab || 'consolidated');
+  }, [initialTab]);
   const [q, setQ] = useState('');
   const merged = useMemo(
     () => mergeUnifiedCustomers(posProps.customers || [], tshirtState.customers || [], tshirtState.orders || []),
@@ -290,6 +304,9 @@ export const UnifiedCustomersPage: React.FC<any> = ({ initialTab = 'consolidated
 export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated', onNavigate, ...posProps }) => {
   const tshirtState = useAppState();
   const [tab, setTab] = useState<string>(initialTab || 'consolidated');
+  useEffect(() => {
+    setTab(initialTab || 'consolidated');
+  }, [initialTab]);
 
   const summary = useMemo(() => {
     const tMetrics = computeTShirtPeriodMetrics(tshirtState);
@@ -298,21 +315,21 @@ export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated',
 
     const posSold = round2(activePosSales.reduce((acc: number, s: any) => acc + Number(s.total || 0), 0));
     const posCollected = round2(
-      activePosSales.reduce(
-        (acc: number, s: any) =>
-          s.isOrder && (s.balance || 0) > 0 && s.fulfillmentStatus !== 'delivered'
-            ? acc + Number(s.deposit || 0)
-            : acc + Number(s.total || 0),
-        0
-      )
+      activePosSales.reduce((acc: number, s: any) => {
+        const bal = Math.max(0, Number(s.balance || 0));
+        if (s.paymentMethod === 'Crédito' || bal > 0) {
+          return acc + Math.max(0, Number(s.total || 0) - bal);
+        }
+        return acc + Number(s.total || 0);
+      }, 0)
     );
     const posPending = round2(
-      activePosSales
-        .filter((s: any) => s.isOrder && (s.balance || 0) > 0 && s.fulfillmentStatus !== 'delivered')
-        .reduce((acc: number, s: any) => acc + Number(s.balance || 0), 0)
+      activePosSales.reduce((acc: number, s: any) => acc + Math.max(0, Number(s.balance || 0)), 0)
     );
 
-    const activeShirts = (tshirtState.orders || []).filter((o) => !o.deleted && o.status !== 'cancelado');
+    const activeShirts = (tshirtState.orders || []).filter(
+      (o) => !o.deleted && o.status !== 'cancelado' && o.status !== 'borrador'
+    );
     const tshirtSoldAll = round2(activeShirts.reduce((acc, o) => acc + Number(o.total || 0) / 100, 0));
     const tshirtCollectedAll = tMetrics.periodTotalCollected;
     const tshirtPendingAll = round2(activeShirts.reduce((acc, o) => acc + Math.max(0, Number(o.balance || 0)) / 100, 0));
@@ -331,11 +348,6 @@ export const UnifiedReportsPage: React.FC<any> = ({ initialTab = 'consolidated',
       totalPending: round2(posPending + tshirtPendingAll)
     };
   }, [tshirtState, posProps.sales]);
-
-  const navTShirt = (s: Section) => {
-    const mapped = mapTShirtSectionToAppPage(s);
-    onNavigate?.(mapped.page, mapped.params);
-  };
 
   return (
     <div className="space-y-4">
@@ -402,6 +414,9 @@ export const UnifiedSettingsPage: React.FC<any> = ({ initialTab = 'store', onUpd
     return 'store';
   };
   const [tab, setTab] = useState<string>(() => resolveTab(initialTab));
+  useEffect(() => {
+    setTab(resolveTab(initialTab));
+  }, [initialTab]);
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

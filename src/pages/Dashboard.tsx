@@ -6,6 +6,7 @@ import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { NotificationService, SystemNotification } from '../services/NotificationService';
 import { PrinterService } from '../services/printerService';
 import { db } from '../services/storageService';
+import { escapeHtml } from '../lib/html';
 
 interface DashboardProps {
     products: Product[];
@@ -365,9 +366,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
         </head>
         <body>
             <div class="center">
-                <div class="bold" style="font-size: 16px;">${s.name}</div>
+                <div class="bold" style="font-size: 16px;">${escapeHtml(s.name)}</div>
                 <div class="bold">PLAN DE PRODUCCIÓN</div>
-                <div style="font-size: 10px;">${new Date(startDate + 'T12:00:00').toLocaleDateString('es-HN')} al ${new Date(endDate + 'T12:00:00').toLocaleDateString('es-HN')}</div>
+                <div style="font-size: 10px;">${escapeHtml(new Date(startDate + 'T12:00:00').toLocaleDateString('es-HN'))} al ${escapeHtml(new Date(endDate + 'T12:00:00').toLocaleDateString('es-HN'))}</div>
             </div>
 
             ${sortedDates.map(dateStr => {
@@ -379,22 +380,22 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
             const daySales = grouped[dateStr];
 
             return `
-                    <div class="date-header">${dateFormatted.toUpperCase()}</div>
+                    <div class="date-header">${escapeHtml(dateFormatted.toUpperCase())}</div>
                     ${daySales.map(order => `
                         <div class="order-section">
-                            <div class="order-header">FOLIO: ${order.folio}</div>
-                            <div class="customer-info">👤 ${order.customerName || 'Consumidor Final'}</div>
+                            <div class="order-header">FOLIO: ${escapeHtml(order.folio)}</div>
+                            <div class="customer-info">👤 ${escapeHtml(order.customerName || 'Consumidor Final')}</div>
                             
                             ${(order.items || []).map(item => `
                                 <div class="item-row">
-                                    <span class="item-qty">${item.quantity}x</span>
-                                    <span>${item.name}</span>
+                                    <span class="item-qty">${Number(item.quantity || 0)}x</span>
+                                    <span>${escapeHtml(item.name)}</span>
                                 </div>
-                                ${item.notes ? `<div class="item-notes">📝 ${item.notes}</div>` : ''}
+                                ${item.notes ? `<div class="item-notes">📝 ${escapeHtml(item.notes)}</div>` : ''}
                             `).join('')}
 
                             ${order.balance && order.balance > 0 ? `
-                                <div class="balance-box">SALDO: L ${order.balance.toFixed(2)}</div>
+                                <div class="balance-box">SALDO: L ${Number(order.balance).toFixed(2)}</div>
                             ` : ''}
                         </div>
                     `).join('')}

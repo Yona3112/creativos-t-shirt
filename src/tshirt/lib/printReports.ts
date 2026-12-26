@@ -9,15 +9,18 @@ import { getState } from './store';
 import { fetchSharedPhoto } from './sync';
 import { toast } from '../components/ui';
 
+import { escapeHtml, safeCssColor } from '../../lib/html';
+import { openHtmlInPrintModal, openAsyncHtmlInPrintModal } from '../../services/printerService';
+
 function esc(s: string | number | null | undefined): string {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return escapeHtml(s);
 }
 
-function buildPrintHtml(title: string, bodyHtml: string, extraCss = '', autoPrint = true): string {
+function safeHex(s: string | null | undefined): string {
+  return safeCssColor(s);
+}
+
+function buildPrintHtml(title: string, bodyHtml: string, extraCss = '', _autoPrint = false): string {
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -35,28 +38,7 @@ function buildPrintHtml(title: string, bodyHtml: string, extraCss = '', autoPrin
       line-height: 1.4;
     }
     .no-print {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      background: #0f172a;
-      color: #ffffff;
-      padding: 10px 16px;
-      border-radius: 12px;
-      margin-bottom: 16px;
-    }
-    .no-print button {
-      background: #2563eb;
-      color: #ffffff;
-      border: none;
-      padding: 8px 16px;
-      border-radius: 8px;
-      font-weight: 800;
-      font-size: 13px;
-      cursor: pointer;
-    }
-    .no-print button.close-btn {
-      background: #334155;
+      display: none;
     }
     .header {
       display: flex;
@@ -186,96 +168,10 @@ function buildPrintHtml(title: string, bodyHtml: string, extraCss = '', autoPrin
   </style>
 </head>
 <body>
-  <div class="no-print">
-    <div><strong>Vista Previa de Impresión</strong> · ${esc(title)}</div>
-    <div style="display:flex;gap:8px;">
-      <button onclick="window.print()">🖨️ Imprimir ahora / Guardar PDF</button>
-      <button class="close-btn" onclick="window.close()">Cerrar</button>
-    </div>
-  </div>
   ${bodyHtml}
-  ${
-    autoPrint
-      ? `<script>
-    (function() {
-      function triggerPrint() {
-        setTimeout(function() { window.print(); }, 180);
-      }
-      window.addEventListener('load', function() {
-        var imgs = Array.prototype.slice.call(document.images || []);
-        var pending = imgs.filter(function(img) { return !img.complete; });
-        if (pending.length === 0) {
-          triggerPrint();
-          return;
-        }
-        var done = 0;
-        var fired = false;
-        function check() {
-          if (fired) return;
-          done += 1;
-          if (done >= pending.length) {
-            fired = true;
-            triggerPrint();
-          }
-        }
-        pending.forEach(function(img) {
-          img.addEventListener('load', check);
-          img.addEventListener('error', check);
-        });
-        setTimeout(function() {
-          if (!fired) {
-            fired = true;
-            triggerPrint();
-          }
-        }, 900);
-      });
-    })();
-  </script>`
-      : ''
-  }
 </body>
 </html>`;
 }
-
-function printHtmlViaIframe(html: string): void {
-  try {
-    const old = document.getElementById('cgs-print-iframe');
-    if (old) old.remove();
-    const iframe = document.createElement('iframe');
-    iframe.id = 'cgs-print-iframe';
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '1px';
-    iframe.style.height = '1px';
-    iframe.style.border = '0';
-    iframe.style.opacity = '0';
-    iframe.style.pointerEvents = 'none';
-    document.body.appendChild(iframe);
-    const iw = iframe.contentWindow;
-    const doc = iw?.document;
-    if (!iw || !doc) {
-      toast('Usa el botón "Guardar / Enviar PDF" para exportar el documento', 'info');
-      return;
-    }
-    doc.open();
-    doc.write(html);
-    doc.close();
-    setTimeout(() => {
-      try {
-        iw.focus();
-        iw.print();
-      } catch {
-        toast('Usa "Guardar / Enviar PDF" para exportar el archivo en este dispositivo', 'info');
-      }
-      setTimeout(() => iframe.remove(), 60000);
-    }, 350);
-  } catch {
-    toast('Usa "Guardar / Enviar PDF" para exportar el archivo', 'info');
-  }
-}
-
-import { openHtmlInPrintModal, openAsyncHtmlInPrintModal } from '../../services/printerService';
 
 function openPrintDocument(title: string, bodyHtml: string): void {
   openHtmlInPrintModal(buildPrintHtml(title, bodyHtml, '', false), title);
@@ -345,7 +241,7 @@ export function printInventoryReport(
         <tr>
           <td class="bold">${esc(brand.name)}</td>
           <td>
-            <span class="swatch" style="background:${esc(color.hex)}"></span>
+            <span class="swatch" style="background:${safeHex(color.hex)}"></span>
             <span class="bold">${esc(color.name)}</span>
             <span style="color:#64748b;font-family:monospace;font-size:10px;"> (${esc(color.code)})</span>
           </td>
@@ -383,7 +279,7 @@ export function printInventoryReport(
           <tr>
             <td class="bold">${esc(nv.brand.name)}</td>
             <td>
-              <span class="swatch" style="background:${esc(nv.color.hex)}"></span>
+              <span class="swatch" style="background:${safeHex(nv.color.hex)}"></span>
               <span class="bold">${esc(nv.color.name)}</span>
             </td>
             <td class="center"><span class="badge-size">${esc(nv.size)}</span></td>
@@ -418,7 +314,7 @@ export function printInventoryReport(
           <tr>
             <td class="bold">${esc(lc.brand.name)}</td>
             <td>
-              <span class="swatch" style="background:${esc(lc.color.hex)}"></span>
+              <span class="swatch" style="background:${safeHex(lc.color.hex)}"></span>
               <span class="bold">${esc(lc.color.name)}</span>
             </td>
             <td>${lc.sizesBreakdown.map((sb) => `<span class="badge-size">${esc(sb.size)}: ${sb.qty}</span>`).join(' ')}</td>
@@ -453,7 +349,7 @@ export function printInventoryReport(
             (r) => `
           <tr>
             <td>
-              <span class="swatch" style="background:${esc(r.colorHex)}"></span>
+              <span class="swatch" style="background:${safeHex(r.colorHex)}"></span>
               <span class="bold">${esc(r.brandName)} · ${esc(r.colorName)}</span>
             </td>
             <td class="center"><span class="badge-size">${esc(r.size)}</span></td>
@@ -767,8 +663,8 @@ export function printDailyOrdersReport(
             : 'Sin diseño';
 
           const thumbHtml = itemImg
-            ? `<div class="thumb-frame" style="background:${esc(it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
-            : `<div class="thumb-frame thumb-plain" style="background:${esc(it.colorHex || '#f1f5f9')}"><span>${hasPrint ? '🎨' : '👕'}</span></div>`;
+            ? `<div class="thumb-frame" style="background:${safeHex(it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
+            : `<div class="thumb-frame thumb-plain" style="background:${safeHex(it.colorHex || '#f1f5f9')}"><span>${hasPrint ? '🎨' : '👕'}</span></div>`;
 
           return `
             <div class="item-row">
@@ -776,7 +672,7 @@ export function printDailyOrdersReport(
               <div class="item-meta">
                 <div class="item-top">
                   <span class="badge-size">${esc(it.size)} × ${it.qty}</span>
-                  <span class="swatch" style="background:${esc(it.colorHex)}"></span>
+                  <span class="swatch" style="background:${safeHex(it.colorHex)}"></span>
                   <strong>${esc(it.colorName)}</strong>
                   <span class="muted">(${esc(it.brandName)})</span>
                 </div>
@@ -873,13 +769,13 @@ export function printDailyOrdersReport(
               <td class="center">
                 ${
                   p.thumbSrc
-                    ? `<div class="thumb-mini" style="background:${esc(p.colorHex || '#f1f5f9')}"><img src="${esc(p.thumbSrc)}" alt="${esc(p.designLabel)}" /></div>`
-                    : `<div class="thumb-mini thumb-plain" style="background:${esc(p.colorHex || '#f1f5f9')}">👕</div>`
+                    ? `<div class="thumb-mini" style="background:${safeHex(p.colorHex || '#f1f5f9')}"><img src="${esc(p.thumbSrc)}" alt="${esc(p.designLabel)}" /></div>`
+                    : `<div class="thumb-mini thumb-plain" style="background:${safeHex(p.colorHex || '#f1f5f9')}">👕</div>`
                 }
               </td>
               <td class="center"><span class="badge-size">${esc(p.size)}</span></td>
               <td>
-                <span class="swatch" style="background:${esc(p.colorHex)}"></span>
+                <span class="swatch" style="background:${safeHex(p.colorHex)}"></span>
                 <span class="bold">${esc(p.colorName)}</span>
               </td>
               <td>${esc(p.brandName)}</td>
@@ -1160,7 +1056,7 @@ export function printStockEntryReport(state: AppState, entry: StockEntry): void 
         <tr>
           <td class="bold">${esc(brand?.name || brandId)}</td>
           <td>
-            <span class="swatch" style="background:${esc(color?.hex || '#111111')}"></span>
+            <span class="swatch" style="background:${safeHex(color?.hex || '#111111')}"></span>
             <span class="bold">${esc(color?.name || colorId)}</span>
           </td>
           <td class="center"><span class="badge-size">${esc(size)}</span></td>

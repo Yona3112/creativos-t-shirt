@@ -4,6 +4,8 @@ import { CreditAccount, Customer, CreditPayment, CompanySettings } from '../type
 import { Card, Button, Input, Badge, Modal, Alert, showToast } from '../components/UIComponents';
 import { db } from '../services/storageService';
 import { NotificationService } from '../services/NotificationService';
+import { PrinterService } from '../services/printerService';
+import { escapeHtml } from '../lib/html';
 
 interface CreditsProps {
     settings: CompanySettings; // Added settings prop
@@ -95,7 +97,7 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                 <meta charset="UTF-8">
                 <title>Recibo de Abono</title>
                 <style>
-                    body { font-family: "Courier New", monospace; font-size: 11px; margin: 0; padding: 10px; width: ${settings.printerSize}; }
+                    body { font-family: "Courier New", monospace; font-size: 11px; margin: 0; padding: 10px; width: ${settings.printerSize === '58mm' ? '48mm' : '72mm'}; }
                     .text-center { text-align: center; }
                     .bold { font-weight: bold; }
                     .line { border-bottom: 1px dashed #000; margin: 5px 0; }
@@ -103,20 +105,20 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
             </head>
             <body>
                 <div class="text-center">
-                    <h3 class="bold">${settings.name}</h3>
+                    <h3 class="bold">${escapeHtml(settings.name)}</h3>
                     <p>RECIBO DE ABONO</p>
-                    <p>${getLocalDate(payment.date)} ${getLocalTime(payment.date)}</p>
+                    <p>${escapeHtml(getLocalDate(payment.date))} ${escapeHtml(getLocalTime(payment.date))}</p>
                 </div>
                 <div class="line"></div>
-                <p><strong>Cliente:</strong> ${customerName}</p>
-                <p><strong>Ref. Crédito:</strong> ${credit.saleId}</p>
+                <p><strong>Cliente:</strong> ${escapeHtml(customerName)}</p>
+                <p><strong>Ref. Crédito:</strong> ${escapeHtml(credit.saleId)}</p>
                 <div class="line"></div>
-                <p>Deuda Total: L ${credit.totalAmount.toFixed(2)}</p>
-                <p>Abonado Antes: L ${(credit.paidAmount - payment.amount).toFixed(2)}</p>
+                <p>Deuda Total: L ${Number(credit.totalAmount || 0).toFixed(2)}</p>
+                <p>Abonado Antes: L ${(Number(credit.paidAmount || 0) - Number(payment.amount || 0)).toFixed(2)}</p>
                 <br/>
-                <p style="font-size:14px;" class="bold">ABONO ACTUAL: L ${payment.amount.toFixed(2)}</p>
+                <p style="font-size:14px;" class="bold">ABONO ACTUAL: L ${Number(payment.amount || 0).toFixed(2)}</p>
                 <br/>
-                <p class="bold">SALDO RESTANTE: L ${remaining.toFixed(2)}</p>
+                <p class="bold">SALDO RESTANTE: L ${Math.max(0, remaining).toFixed(2)}</p>
                 <div class="line"></div>
                 <p class="text-center">Firma Cliente</p>
                 <br/><br/>
@@ -124,40 +126,24 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
             </body>
             </html>
         `;
-        // Use PrinterService (dynamically imported or available globally if added to window)
-        // Since we are in a component, we can assume we'll use a local helper or import
-        // For now, let's just implement the iframe logic directly here until verified, OR stick to window.open if user preferred standard popup.
-        // But user complained about stability, so iframe is better.
-        // Re-using the iframe logic inline for simplicity as the Service file might not be imported yet in this update block
-        const iframe = document.createElement('iframe');
-        iframe.style.display = 'none';
-        document.body.appendChild(iframe);
-        const doc = iframe.contentWindow?.document;
-        if (doc) {
-            doc.open();
-            doc.write(html);
-            doc.close();
-            iframe.onload = () => {
-                iframe.contentWindow?.print();
-                setTimeout(() => document.body.removeChild(iframe), 1000);
-            };
-        }
+        PrinterService.printHTML(html, 'Recibo de Abono');
     };
 
     const printAccountStatement = (credit: CreditAccount) => {
         const customer = customers.find(c => c.id === credit.customerId);
         const paymentsRows = (credit.payments || []).map(p => `
             <tr>
-                <td>${getLocalDate(p.date)}</td>
-                <td>${p.method}</td>
+                <td>${escapeHtml(getLocalDate(p.date))}</td>
+                <td>${escapeHtml(p.method)}</td>
                 <td>Abono</td>
-                <td style="text-align:right;">L ${p.amount.toFixed(2)}</td>
+                <td style="text-align:right;">L ${Number(p.amount || 0).toFixed(2)}</td>
             </tr>
         `).join('');
 
         const html = `
             <html>
             <head>
+                <meta charset="UTF-8">
                 <title>Estado de Cuenta</title>
                 <style>
                     body { font-family: Arial, sans-serif; padding: 40px; color: #333; }
@@ -169,9 +155,9 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
             </head>
             <body>
                 <h1>ESTADO DE CUENTA</h1>
-                <h3>${settings.name}</h3>
-                <p><strong>Cliente:</strong> ${customer?.name}</p>
-                <p><strong>Fecha Vencimiento:</strong> ${getLocalDate(credit.dueDate)}</p>
+                <h3>${escapeHtml(settings.name)}</h3>
+                <p><strong>Cliente:</strong> ${escapeHtml(customer?.name || '')}</p>
+                <p><strong>Fecha Vencimiento:</strong> ${escapeHtml(getLocalDate(credit.dueDate))}</p>
                 
                 <table>
                     <thead>
@@ -184,38 +170,26 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                     </thead>
                     <tbody>
                         <tr>
-                            <td>${getLocalDate(credit.createdAt)}</td>
+                            <td>${escapeHtml(getLocalDate(credit.createdAt))}</td>
                             <td>Apertura Crédito</td>
                             <td>Cargo Inicial</td>
-                            <td style="text-align:right;">L ${credit.totalAmount.toFixed(2)}</td>
+                            <td style="text-align:right;">L ${Number(credit.totalAmount || 0).toFixed(2)}</td>
                         </tr>
                         ${paymentsRows}
                         <tr>
                             <td colspan="3" style="text-align:right; font-weight:bold;">Total Pagado:</td>
-                            <td style="text-align:right; font-weight:bold;">L ${credit.paidAmount.toFixed(2)}</td>
+                            <td style="text-align:right; font-weight:bold;">L ${Number(credit.paidAmount || 0).toFixed(2)}</td>
                         </tr>
-                            <tr>
+                        <tr>
                             <td colspan="3" style="text-align:right; font-weight:bold; font-size: 18px;">SALDO PENDIENTE:</td>
-                            <td style="text-align:right; font-weight:bold; font-size: 18px; color: red;">L ${(credit.totalAmount - credit.paidAmount).toFixed(2)}</td>
+                            <td style="text-align:right; font-weight:bold; font-size: 18px; color: red;">L ${Math.max(0, Number(credit.totalAmount || 0) - Number(credit.paidAmount || 0)).toFixed(2)}</td>
                         </tr>
                     </tbody>
                 </table>
             </body>
             </html>
         `;
-        const iframe = document.createElement('iframe');
-        iframe.style.display = 'none';
-        document.body.appendChild(iframe);
-        const doc = iframe.contentWindow?.document;
-        if (doc) {
-            doc.open();
-            doc.write(html);
-            doc.close();
-            iframe.onload = () => {
-                iframe.contentWindow?.print();
-                setTimeout(() => document.body.removeChild(iframe), 1000);
-            };
-        }
+        PrinterService.printHTML(html, 'Estado de Cuenta');
     };
 
     const printSettlement = (credit: CreditAccount) => {
@@ -223,6 +197,7 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
         const html = `
             <html>
             <head>
+                <meta charset="UTF-8">
                 <title>Finiquito de Deuda</title>
                 <style>
                     body { font-family: 'Times New Roman', serif; padding: 60px; line-height: 1.6; }
@@ -235,16 +210,16 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
             </head>
             <body>
                 <div class="header">
-                    <h2>${settings.name}</h2>
-                    <p>${settings.address}</p>
+                    <h2>${escapeHtml(settings.name)}</h2>
+                    <p>${escapeHtml(settings.address)}</p>
                 </div>
                 
                 <div class="title">CARTA DE FINIQUITO Y LIBERACIÓN DE DEUDA</div>
 
                 <div class="content">
-                    <p>Por medio de la presente, <strong>${settings.name}</strong> hace constar que el cliente <strong>${customer?.name}</strong>, con ID de sistema ${customer?.id}, ha cancelado en su totalidad la deuda correspondiente al crédito con referencia <strong>${credit.saleId}</strong>.</p>
+                    <p>Por medio de la presente, <strong>${escapeHtml(settings.name)}</strong> hace constar que el cliente <strong>${escapeHtml(customer?.name || '')}</strong>, con ID de sistema ${escapeHtml(customer?.id || '')}, ha cancelado en su totalidad la deuda correspondiente al crédito con referencia <strong>${escapeHtml(credit.saleId)}</strong>.</p>
                     
-                    <p>A la fecha de hoy, ${getLocalDate(new Date().toISOString())}, el saldo de dicha cuenta es <strong>L 0.00</strong>, por lo que se extiende el presente finiquito, liberando al cliente de cualquier obligación de pago relacionada con esta transacción específica.</p>
+                    <p>A la fecha de hoy, ${escapeHtml(getLocalDate(new Date().toISOString()))}, el saldo de dicha cuenta es <strong>L 0.00</strong>, por lo que se extiende el presente finiquito, liberando al cliente de cualquier obligación de pago relacionada con esta transacción específica.</p>
 
                     <p>Se extiende la presente a petición del interesado para los fines que estime convenientes.</p>
                 </div>
@@ -252,34 +227,22 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                 <div class="signatures">
                         <div class="sig-box">
                         Firma Autorizada<br/>
-                        ${settings.name}
+                        ${escapeHtml(settings.name)}
                         </div>
                         <div class="sig-box">
                         Recibido Conforme<br/>
-                        ${customer?.name}
+                        ${escapeHtml(customer?.name || '')}
                         </div>
                 </div>
             </body>
             </html>
         `;
-        const iframe = document.createElement('iframe');
-        iframe.style.display = 'none';
-        document.body.appendChild(iframe);
-        const doc = iframe.contentWindow?.document;
-        if (doc) {
-            doc.open();
-            doc.write(html);
-            doc.close();
-            iframe.onload = () => {
-                iframe.contentWindow?.print();
-                setTimeout(() => document.body.removeChild(iframe), 1000);
-            };
-        }
+        PrinterService.printHTML(html, 'Finiquito de Deuda');
     };
 
     const printContract = async (credit: CreditAccount) => {
         try {
-            const sale = await db.getSale(credit.saleId); // Need full sale for items
+            const sale = await db.getSale(credit.saleId) || (await db.getSales()).find(s => s.folio === credit.saleId);
             const customer = customers.find(c => c.id === credit.customerId);
 
             if (sale && customer) {
@@ -293,20 +256,7 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                     ${htmlPagare}
                     </body></html>
                 `;
-
-                const iframe = document.createElement('iframe');
-                iframe.style.display = 'none';
-                document.body.appendChild(iframe);
-                const doc = iframe.contentWindow?.document;
-                if (doc) {
-                    doc.open();
-                    doc.write(html);
-                    doc.close();
-                    iframe.onload = () => {
-                        iframe.contentWindow?.print();
-                        setTimeout(() => document.body.removeChild(iframe), 1000);
-                    };
-                }
+                PrinterService.printHTML(html, `Contrato y Pagaré - ${sale.folio}`);
             } else {
                 showToast("No se encontró la venta original o el cliente.", "error");
             }
@@ -318,22 +268,12 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
 
     const printPaymentPlan = async (credit: CreditAccount) => {
         try {
-            const sale = await db.getSale(credit.saleId);
+            const sale = await db.getSale(credit.saleId) || (await db.getSales()).find(s => s.folio === credit.saleId);
             if (sale) {
                 const html = await db.generatePaymentPlanHTML(sale);
-                const iframe = document.createElement('iframe');
-                iframe.style.display = 'none';
-                document.body.appendChild(iframe);
-                const doc = iframe.contentWindow?.document;
-                if (doc) {
-                    doc.open();
-                    doc.write(html);
-                    doc.close();
-                    iframe.onload = () => {
-                        iframe.contentWindow?.print();
-                        setTimeout(() => document.body.removeChild(iframe), 1000);
-                    };
-                }
+                PrinterService.printHTML(html, `Plan de Pagos - ${sale.folio}`);
+            } else {
+                showToast("No se encontró la venta original.", "error");
             }
         } catch (e) {
             console.error(e);
@@ -354,34 +294,47 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
             return;
         }
 
-        const paymentData: Omit<CreditPayment, 'id'> = {
-            date: new Date().toISOString(),
-            amount: amount,
-            method: payMethod,
-            note: payRef ? `Ref: ${payRef}` : 'Abono en caja'
-        };
+        try {
+            const paymentData: Omit<CreditPayment, 'id'> = {
+                date: new Date().toISOString(),
+                amount: amount,
+                method: payMethod,
+                note: payRef ? `Ref: ${payRef}` : 'Abono en caja'
+            };
 
-        await db.addCreditPayment(selectedCredit.id, paymentData);
+            await db.addCreditPayment(selectedCredit.id, paymentData);
 
-        const updatedCredits = await db.getCredits();
-        setCredits(updatedCredits);
+            const updatedCredits = await db.getCredits();
+            setCredits(updatedCredits);
 
-        const customer = customers.find(c => c.id === selectedCredit.customerId);
-        printPaymentReceipt(updatedCredits.find(c => c.id === selectedCredit.id)!, { ...paymentData, id: 'temp' }, customer?.name || 'Cliente');
+            const customer = customers.find(c => c.id === selectedCredit.customerId);
+            const refreshedCredit = updatedCredits.find(c => c.id === selectedCredit.id);
+            if (refreshedCredit) {
+                printPaymentReceipt(refreshedCredit, { ...paymentData, id: 'temp' }, customer?.name || 'Cliente');
+            }
 
-        setPayModalOpen(false);
-        setPayAmount('');
-        setPayRef('');
-        setPayMethod('Efectivo');
-        setIsSaving(false);
-        showToast("Pago registrado y recibo generado.", "success");
+            setPayModalOpen(false);
+            setPayAmount('');
+            setPayRef('');
+            setPayMethod('Efectivo');
+            showToast("Pago registrado y recibo generado.", "success");
+        } catch (err: any) {
+            showToast(err?.message || "Error al registrar abono.", "error");
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     const openLiquidationModal = (credit: CreditAccount) => {
+        if (credit.status === 'cancelled') {
+            showToast("Este crédito está anulado.", "warning");
+            return;
+        }
         const details = db.calculateEarlyPayoff(credit);
         if (details) {
             setSelectedCredit(credit);
             setLiquidationDetails(details);
+            setPayMethod('Efectivo');
             setLiquidationModalOpen(true);
         } else {
             showToast("No se puede liquidar este crédito (ya pagado o sin tasa configurada).", "warning");
@@ -391,16 +344,24 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
     const confirmLiquidation = async () => {
         if (selectedCredit && liquidationDetails && !isSaving) {
             setIsSaving(true);
-            await db.liquidateCredit(selectedCredit.id, {
-                finalAmount: liquidationDetails.remainingToPay,
-                savings: liquidationDetails.savings
-            });
-            setLiquidationModalOpen(false);
-            refresh();
-            setIsSaving(false);
-            showToast("Crédito liquidado exitosamente.", "success");
+            try {
+                await db.liquidateCredit(selectedCredit.id, {
+                    finalAmount: liquidationDetails.remainingToPay,
+                    savings: liquidationDetails.savings,
+                    method: payMethod
+                });
+                setLiquidationModalOpen(false);
+                await refresh();
+                showToast("Crédito liquidado exitosamente.", "success");
+            } catch (err: any) {
+                showToast(err?.message || "Error al liquidar crédito.", "error");
+            } finally {
+                setIsSaving(false);
+            }
         }
     };
+
+    const activeOpenCredits = credits.filter(c => c.status !== 'paid' && c.status !== 'cancelled');
 
     return (
         <div className="space-y-6">
@@ -410,15 +371,14 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                 <Card className="bg-blue-50 border-blue-200">
                     <div className="text-blue-800">
                         <p className="text-sm font-medium">Total CxC</p>
-                        <p className="text-2xl font-bold">L {credits.filter(c => c.status !== 'paid').reduce((a, c) => a + (c.totalAmount - c.paidAmount), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                        <p className="text-2xl font-bold">L {activeOpenCredits.reduce((a, c) => a + Math.max(0, c.totalAmount - c.paidAmount), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                     </div>
                 </Card>
                 <Card className="bg-red-50 border-red-200">
                     <div className="text-red-800">
                         <p className="text-sm font-medium">Créditos Vencidos</p>
                         <p className="text-2xl font-bold">
-                            {credits.filter(c => {
-                                if (c.status === 'paid') return false;
+                            {activeOpenCredits.filter(c => {
                                 const dueDate = new Date(c.dueDate);
                                 dueDate.setHours(0, 0, 0, 0);
                                 const today = new Date();
@@ -432,7 +392,7 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                     <div className="text-orange-800">
                         <p className="text-sm font-medium">Total Mora Acumulada</p>
                         <p className="text-2xl font-bold">
-                            L {credits.filter(c => c.status !== 'paid').reduce((sum, c) => {
+                            L {activeOpenCredits.reduce((sum, c) => {
                                 const mora = NotificationService.calculateMora(c, settings?.defaultCreditRate || 2);
                                 return sum + mora.moraAmount;
                             }, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -466,11 +426,12 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                         <tbody className="divide-y">
                             {credits.map(c => {
                                 const cust = customers.find(cust => cust.id === c.customerId);
-                                const balance = c.totalAmount - c.paidAmount;
-                                const mora = NotificationService.calculateMora(c, settings?.defaultCreditRate || 2);
-                                const isOverdue = mora.daysOverdue > 0;
+                                const isCancelled = c.status === 'cancelled';
+                                const balance = isCancelled ? 0 : Math.max(0, c.totalAmount - c.paidAmount);
+                                const mora = isCancelled ? { daysOverdue: 0, moraAmount: 0 } : NotificationService.calculateMora(c, settings?.defaultCreditRate || 2);
+                                const isOverdue = !isCancelled && mora.daysOverdue > 0;
                                 return (
-                                    <tr key={c.id} className={isOverdue ? 'bg-red-50/50' : ''}>
+                                    <tr key={c.id} className={isCancelled ? 'bg-gray-50 opacity-60' : isOverdue ? 'bg-red-50/50' : ''}>
                                         <td className="p-3 font-medium">{cust?.name}</td>
                                         <td className="p-3">{getLocalDate(c.dueDate)}</td>
                                         <td className="p-3">
@@ -490,11 +451,15 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                                                 <span className="text-gray-400">-</span>
                                             )}
                                         </td>
-                                        <td className="p-3"><Badge variant={c.status === 'paid' ? 'success' : isOverdue ? 'danger' : 'warning'}>{isOverdue ? 'overdue' : c.status}</Badge></td>
+                                        <td className="p-3">
+                                            <Badge variant={isCancelled ? 'default' : c.status === 'paid' ? 'success' : isOverdue ? 'danger' : 'warning'}>
+                                                {isCancelled ? 'anulado' : isOverdue ? 'overdue' : c.status}
+                                            </Badge>
+                                        </td>
                                         <td className="p-3 text-right">
                                             <div className="flex justify-end gap-2">
                                                 <Button size="sm" variant="ghost" onClick={() => printAccountStatement(c)} title="Estado de Cuenta"><i className="fas fa-file-alt"></i></Button>
-                                                {c.status === 'paid' ? (
+                                                {isCancelled ? null : c.status === 'paid' ? (
                                                     <Button size="sm" variant="success" onClick={() => printSettlement(c)} title="Imprimir Finiquito"><i className="fas fa-certificate"></i></Button>
                                                 ) : (
                                                     <>
@@ -642,6 +607,19 @@ export const Credits: React.FC<CreditsProps> = ({ settings }) => {
                                 <span>(-) Pagos Realizados:</span>
                                 <span className="font-bold">L {selectedCredit?.paidAmount.toFixed(2)}</span>
                             </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-bold text-gray-600 uppercase mb-1.5 ml-1">Método de Pago</label>
+                            <select
+                                className="w-full p-3 border rounded-xl bg-gray-100 font-bold text-sm"
+                                value={payMethod}
+                                onChange={e => setPayMethod(e.target.value as any)}
+                            >
+                                <option value="Efectivo">Efectivo</option>
+                                <option value="Tarjeta">Tarjeta</option>
+                                <option value="Transferencia">Transferencia</option>
+                            </select>
                         </div>
 
                         <div className="bg-gray-900 text-white p-5 rounded-xl text-center">

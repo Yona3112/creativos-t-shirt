@@ -14,6 +14,7 @@ import {
   generatePreviewCaee,
   getSarDfeConfig
 } from '../lib/sarDfe';
+import { escapeHtml, safeImgSrc } from '../lib/html';
 
 // --- DATABASE CONFIGURATION (DEXIE) ---
 class AppDatabase extends Dexie {
@@ -769,6 +770,7 @@ export class StorageService {
         taxAmount: data.taxAmount || 0,
         discount: data.discount || 0,
         total: data.total || 0,
+        cost: data.cost,
         paymentMethod: data.paymentMethod || 'Efectivo',
         paymentDetails: data.paymentDetails,
         customerId: data.customerId,
@@ -871,29 +873,38 @@ export class StorageService {
       }
 
       if (data.creditData) {
-        const initialPayments = data.creditData.downPayment > 0 ? [{
+        const downPayment = Math.max(0, Number(data.creditData.downPayment) || 0);
+        const financedWithInterest = Math.max(0, Number(data.creditData.totalWithInterest) || 0);
+        // totalAmount incluye prima + monto financiado con intereses para que (totalAmount - paidAmount) sea el saldo financiado exacto
+        const fullCreditTotal = Math.round((downPayment + financedWithInterest) * 100) / 100;
+        const nowIso = this.getLocalNowISO();
+        const initialPayments = downPayment > 0 ? [{
           id: Date.now().toString() + '-down',
-          date: this.getLocalNowISO(),
-          amount: data.creditData.downPayment,
+          date: nowIso,
+          amount: downPayment,
           method: 'Efectivo',
           note: 'Prima / Enganche inicial'
         }] : [];
 
-        await db_engine.credits.add({
-          id: Date.now().toString(),
+        const newCredit: CreditAccount = {
+          id: `cred-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           customerId: newSale.customerId!,
-          saleId: newSale.folio,
-          principal: data.creditData.principal,
-          totalAmount: data.creditData.totalWithInterest,
-          paidAmount: data.creditData.downPayment || 0,
-          status: (data.creditData.downPayment >= data.creditData.totalWithInterest - 0.1) ? 'paid' : 'pending',
+          saleId: newSale.id,
+          principal: Math.max(0, Number(data.creditData.principal) || 0),
+          totalAmount: fullCreditTotal,
+          paidAmount: downPayment,
+          status: financedWithInterest <= 0.05 ? 'paid' : 'pending',
           dueDate: new Date(this.getSystemNow().getTime() + (data.creditData.term * 30 * 24 * 60 * 60 * 1000)).toISOString(),
-          createdAt: this.getLocalNowISO(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          _synced: false,
           payments: initialPayments as CreditPayment[],
           interestRate: data.creditData.rate,
           termMonths: data.creditData.term,
           monthlyPayment: data.creditData.monthlyPayment
-        });
+        };
+        await db_engine.credits.add(newCredit);
+        this.pushToCloud('credits', newCredit, 'INSERT');
       }
 
       // IMMEDIATE PUSH: Subir venta a Supabase inmediatamente para Realtime
@@ -982,22 +993,35 @@ export class StorageService {
   }
 
   async cancelSale(saleId: string, userId: string = 'system', refundType: 'cash' | 'creditNote' = 'creditNote', refundMethod?: 'Efectivo' | 'Tarjeta' | 'Transferencia') {
+    let cancelledSale: Sale | undefined;
+    let cancelledCredit: CreditAccount | undefined;
+    let createdCreditNote: CreditNote | undefined;
+
     await db_engine.transaction('rw', [db_engine.sales, db_engine.products, db_engine.inventoryHistory, db_engine.customers, db_engine.settings, db_engine.creditNotes, db_engine.credits], async () => {
       const sale = await db_engine.sales.get(saleId);
       if (sale && sale.status === 'active') {
         const settings = await this.getSettings();
-        sale.status = 'cancelled';
-        sale.balance = 0; // REPAIR: Cancelled sales should not have a pending balance
-        sale.updatedAt = this.getLocalNowISO();
-        await db_engine.sales.put(sale);
+        const prevBalance = Math.max(0, Number(sale.balance || 0));
 
-        // Cancelar Cuenta de Crédito (Contrato) si existe
+        sale.status = 'cancelled';
+        sale.balance = 0; // Cancelled sales should not have a pending balance
+        sale.updatedAt = this.getLocalNowISO();
+        sale._synced = false;
+        await db_engine.sales.put(sale);
+        cancelledSale = sale;
+
+        // Cancelar Cuenta de Crédito (Contrato) si existe (buscar por UUID o folio heredado)
+        let linkedCredit: CreditAccount | undefined;
         if (sale.paymentMethod === 'Crédito') {
-          const credit = await db_engine.credits.where('saleId').equals(sale.id).first();
-          if (credit) {
-            credit.status = 'cancelled';
-            credit.updatedAt = this.getLocalNowISO();
-            await db_engine.credits.put(credit);
+          linkedCredit =
+            (await db_engine.credits.where('saleId').equals(sale.id).first()) ||
+            (await db_engine.credits.where('saleId').equals(sale.folio).first());
+          if (linkedCredit) {
+            linkedCredit.status = 'cancelled';
+            linkedCredit.updatedAt = this.getLocalNowISO();
+            linkedCredit._synced = false;
+            await db_engine.credits.put(linkedCredit);
+            cancelledCredit = linkedCredit;
           }
         }
 
@@ -1014,7 +1038,7 @@ export class StorageService {
               if (p) {
                 const prev = p.stock;
                 p.stock += comp.quantity;
-                p.updatedAt = this.getLocalNowISO(); // Ensure sync
+                p.updatedAt = this.getLocalNowISO();
                 await db_engine.products.put(p);
                 await this.recordMovement({
                   productId: comp.id,
@@ -1030,78 +1054,79 @@ export class StorageService {
           }
         }
 
-        // Revertir Puntos y Total Gastado del Cliente
+        // Revertir Puntos, Gift Coins y Total Gastado del Cliente
         if (sale.customerId) {
           const customer = await db_engine.customers.get(sale.customerId);
           if (customer) {
             customer.totalSpent = Math.max(0, customer.totalSpent - sale.total);
 
-            // Revertir puntos ganados (si aplica)
             if (settings.moneyPerPoint > 0) {
               const pointsEarned = Math.floor(sale.total / settings.moneyPerPoint);
-              customer.points = Math.max(0, customer.points - pointsEarned);
+              customer.points = Math.max(0, (customer.points || 0) - pointsEarned);
+              customer.giftCoins = Math.max(0, (customer.giftCoins || 0) - pointsEarned);
             }
 
-            // Revertir puntos usados (devolverlos al cliente)
             if (sale.pointsUsed) {
-              customer.points += sale.pointsUsed;
+              customer.points = (customer.points || 0) + sale.pointsUsed;
+              customer.giftCoins = (customer.giftCoins || 0) + sale.pointsUsed;
             }
 
             await db_engine.customers.put(customer);
           }
         }
 
-        // Generar registro de reembolso
-        // BUG FIX: Only refund what was actually paid (Total - Balance)
-        const paidAmount = sale.total - (sale.balance || 0);
-        let refundable = paidAmount;
-        if (sale.paymentMethod === 'Crédito' && (sale.balance || 0) > 0) {
-          // Si es crédito y no se ha pagado nada, no hay nada que reembolsar en "efectivo/NC"
-          // Pero si hubo un depósito inicial, ese sí es reembolsable
-          refundable = sale.deposit || 0;
+        // Generar registro de reembolso únicamente por lo efectivamente cobrado
+        let refundable = Math.max(0, Math.round((sale.total - prevBalance) * 100) / 100);
+        if (sale.paymentMethod === 'Crédito') {
+          refundable = linkedCredit
+            ? Math.max(0, Math.round((linkedCredit.paidAmount || 0) * 100) / 100)
+            : Math.max(0, Math.round((sale.deposit || 0) * 100) / 100);
         }
 
-        if (refundable > 0) {
+        if (refundable > 0.01) {
+          const nowIso = this.getLocalNowISO();
           if (refundType === 'cash') {
-            // Devolución en efectivo/banco: registrar como nota de crédito USADA inmediatamente
             const folio = `DEV-${sale.folio}`;
-            await db_engine.creditNotes.add({
-              id: folio.toLowerCase(), // Deterministic ID to avoid duplicates across devices
-              folio: folio,
+            const cn: CreditNote = {
+              id: folio.toLowerCase(),
+              folio,
               saleId: sale.id,
               customerId: sale.customerId || '',
               originalTotal: refundable,
-              remainingAmount: 0, // Ya devuelto
+              remainingAmount: 0,
               reason: 'Devolución Directa',
-              date: this.getLocalNowISO(),
-              status: 'used', // Marcada como usada porque ya se devolvió el dinero
-              // @ts-ignore - will add this to interface next
+              date: nowIso,
+              status: 'used',
+              updatedAt: nowIso,
+              // @ts-ignore
               refundMethod: refundMethod || 'Efectivo'
-            });
+            };
+            await db_engine.creditNotes.put(cn);
+            createdCreditNote = cn;
           } else {
-            // Nota de Crédito tradicional: disponible para uso futuro
             const folio = `NC-${sale.folio}`;
-            await db_engine.creditNotes.add({
-              id: folio.toLowerCase(), // Deterministic ID to avoid duplicates across devices
-              folio: folio,
+            const cn: CreditNote = {
+              id: folio.toLowerCase(),
+              folio,
               saleId: sale.id,
               customerId: sale.customerId || '',
               originalTotal: refundable,
               remainingAmount: refundable,
               reason: 'Anulación de Venta',
-              date: this.getLocalNowISO(),
-              status: 'active'
-            });
+              date: nowIso,
+              status: 'active',
+              updatedAt: nowIso
+            };
+            await db_engine.creditNotes.put(cn);
+            createdCreditNote = cn;
           }
         }
       }
-
-      if (sale) {
-        await db_engine.sales.put(sale);
-        // Redundant immediate push removed
-        // this.pushToCloud('sales', sale);
-      }
     });
+
+    if (cancelledSale) this.pushToCloud('sales', cancelledSale, 'UPDATE');
+    if (cancelledCredit) this.pushToCloud('credits', cancelledCredit, 'UPDATE');
+    if (createdCreditNote) this.pushToCloud('credit_notes', createdCreditNote, 'INSERT');
   }
 
   // --- EXPENSES ---
@@ -1139,21 +1164,26 @@ export class StorageService {
 
   async addCreditPayment(creditId: string, payment: Omit<CreditPayment, 'id'>) {
     const c = await db_engine.credits.get(creditId);
-    if (c) {
-      const p = { ...payment, id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`, date: this.getLocalNowISO() };
+    if (c && c.status !== 'cancelled' && c.status !== 'paid') {
+      const amt = Math.max(0, Number(payment.amount) || 0);
+      if (amt <= 0) return;
+      const p = { ...payment, amount: amt, id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`, date: this.getLocalNowISO() };
+      if (!Array.isArray(c.payments)) c.payments = [];
       c.payments.push(p);
-      c.paidAmount += payment.amount;
+      c.paidAmount = Math.round((c.paidAmount + amt) * 100) / 100;
       if (c.paidAmount >= c.totalAmount - 0.1) c.status = 'paid';
       c.updatedAt = this.getLocalNowISO();
       c._synced = false;
       await db_engine.credits.put(c);
       this.pushToCloud('credits', c);
 
-      // ALSO UPDATE THE SALE BALANCE
+      // ALSO UPDATE THE SALE BALANCE (match by UUID or legacy folio)
       if (c.saleId) {
-        const sale = await db_engine.sales.get(c.saleId);
+        const sale =
+          (await db_engine.sales.get(c.saleId)) ||
+          (await db_engine.sales.where('folio').equals(c.saleId).first());
         if (sale) {
-          sale.balance = Math.max(0, (sale.balance || 0) - payment.amount);
+          sale.balance = Math.max(0, Math.round(((sale.balance || 0) - amt) * 100) / 100);
           sale.updatedAt = this.getLocalNowISO();
           sale._synced = false;
           await db_engine.sales.put(sale);
@@ -1426,22 +1456,35 @@ export class StorageService {
   }
 
   async processCreditNoteUsage(folio: string, amount: number): Promise<boolean> {
-    const nc = await db_engine.creditNotes.where('folio').equals(folio).first();
-    if (nc && nc.status === 'active' && nc.remainingAmount >= amount) {
-      nc.remainingAmount -= amount;
-      if (nc.remainingAmount < 0.01) nc.status = 'used';
+    const clean = String(folio || '').trim().toLowerCase();
+    if (!clean) return false;
+    const all = await db_engine.creditNotes.toArray();
+    const nc = all.find((n) => String(n.folio || '').trim().toLowerCase() === clean);
+    if (nc && nc.status === 'active' && nc.remainingAmount + 0.001 >= amount) {
+      nc.remainingAmount = Math.max(0, Math.round((nc.remainingAmount - amount) * 100) / 100);
+      if (nc.remainingAmount < 0.01) {
+        nc.remainingAmount = 0;
+        nc.status = 'used';
+      }
+      nc.updatedAt = this.getLocalNowISO();
       await db_engine.creditNotes.put(nc);
+      this.pushToCloud('credit_notes', nc, 'UPDATE');
       return true;
     }
     return false;
   }
 
   async revertCreditNoteUsage(folio: string, amount: number) {
-    const nc = await db_engine.creditNotes.where('folio').equals(folio).first();
+    const clean = String(folio || '').trim().toLowerCase();
+    if (!clean) return;
+    const all = await db_engine.creditNotes.toArray();
+    const nc = all.find((n) => String(n.folio || '').trim().toLowerCase() === clean);
     if (nc) {
-      nc.remainingAmount += amount;
+      nc.remainingAmount = Math.round((nc.remainingAmount + amount) * 100) / 100;
       nc.status = 'active';
+      nc.updatedAt = this.getLocalNowISO();
       await db_engine.creditNotes.put(nc);
+      this.pushToCloud('credit_notes', nc, 'UPDATE');
     }
   }
 
@@ -1654,26 +1697,34 @@ export class StorageService {
   }
 
   calculateEarlyPayoff(credit: CreditAccount) {
-    if (credit.status === 'paid' || !credit.interestRate) return null;
+    if (credit.status === 'paid' || credit.status === 'cancelled' || !credit.interestRate) return null;
     const today = this.getSystemNow();
     const start = this.getSystemDate(credit.createdAt);
     const diffTime = Math.abs(today.getTime() - start.getTime());
     const daysElapsed = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
 
+    const downPayment = (credit.payments || []).find((p) => p.id?.endsWith('-down'))?.amount || 0;
+    const includesDown = credit.totalAmount + 0.01 >= credit.principal + downPayment;
+    const baseDown = includesDown ? downPayment : 0;
+    const maxContractualInterest = Math.max(0, credit.totalAmount - (baseDown + credit.principal));
+
     const monthlyRate = credit.interestRate / 100;
     const dailyRate = monthlyRate / 30;
-    const interestAccrued = credit.principal * dailyRate * daysElapsed;
-    const totalDebtToday = credit.principal + interestAccrued;
-    const remainingToPay = Math.max(0, totalDebtToday - credit.paidAmount);
-    const savings = Math.max(0, credit.totalAmount - totalDebtToday);
+    const rawAccrued = credit.principal * dailyRate * daysElapsed;
+    const interestAccrued = Math.min(maxContractualInterest, Math.max(0, rawAccrued));
+    const totalDebtToday = Math.round((baseDown + credit.principal + interestAccrued) * 100) / 100;
+    const remainingToPay = Math.max(0, Math.round((totalDebtToday - credit.paidAmount) * 100) / 100);
+    const savings = Math.max(0, Math.round((credit.totalAmount - totalDebtToday) * 100) / 100);
 
     return { daysElapsed, interestAccrued, totalDebtToday, remainingToPay, savings };
   }
 
-  async liquidateCredit(id: string, details: { finalAmount: number, savings: number }) {
+  async liquidateCredit(id: string, details: { finalAmount: number; savings: number; method?: 'Efectivo' | 'Tarjeta' | 'Transferencia' }) {
     const c = await db_engine.credits.get(id);
-    if (c) {
-      c.paidAmount += details.finalAmount;
+    if (c && c.status !== 'cancelled' && c.status !== 'paid') {
+      const amt = Math.max(0, Number(details.finalAmount) || 0);
+      c.paidAmount = Math.round((c.paidAmount + amt) * 100) / 100;
+      c.totalAmount = c.paidAmount; // Ajustar total al monto liquidado para eliminar saldo fantasma
       c.status = 'paid';
       c.updatedAt = this.getLocalNowISO();
       c._synced = false;
@@ -1681,16 +1732,18 @@ export class StorageService {
       c.payments.push({
         id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         date: this.getLocalNowISO(),
-        amount: details.finalAmount,
-        method: 'Efectivo',
-        note: `Liquidación anticipada. Ahorro: L ${details.savings.toFixed(2)}`
+        amount: amt,
+        method: details.method || 'Efectivo',
+        note: `Liquidación anticipada. Ahorro: L ${Number(details.savings || 0).toFixed(2)}`
       });
       await db_engine.credits.put(c);
       this.pushToCloud('credits', c);
 
-      // ALSO UPDATE THE SALE BALANCE
+      // ALSO UPDATE THE SALE BALANCE (match by UUID or legacy folio)
       if (c.saleId) {
-        const sale = await db_engine.sales.get(c.saleId);
+        const sale =
+          (await db_engine.sales.get(c.saleId)) ||
+          (await db_engine.sales.where('folio').equals(c.saleId).first());
         if (sale) {
           sale.balance = 0; // Final liquidation
           sale.updatedAt = this.getLocalNowISO();
@@ -1706,8 +1759,9 @@ export class StorageService {
     const credits = await db_engine.credits.toArray();
     let cash = 0, card = 0, transfer = 0;
     credits.forEach(c => {
+      if (c.status === 'cancelled') return;
       (c.payments || []).forEach(p => {
-        if (p && p.date && p.date.startsWith(date)) {
+        if (p && p.date && p.date.startsWith(date) && !String(p.id || '').startsWith('pay-complete-')) {
           if (p.method === 'Efectivo') cash += p.amount;
           else if (p.method === 'Tarjeta') card += p.amount;
           else if (p.method === 'Transferencia') transfer += p.amount;
@@ -1731,12 +1785,7 @@ export class StorageService {
 
   async deleteCashCut(id: string): Promise<void> {
     await db_engine.cashCuts.delete(id);
-    const settings = await this.getSettings();
-    if (settings.autoSync) {
-      import('./supabaseService').then(({ SupabaseService }) => {
-        SupabaseService.deleteFromTable('cashCuts', id);
-      });
-    }
+    this.pushToCloud('cash_cuts', { id }, 'DELETE');
   }
 
   async getLastCashCut(): Promise<CashCut | null> {
@@ -1798,10 +1847,10 @@ export class StorageService {
   async getUncutData() {
     const lastCut = await this.getLastCashCut();
     const lastCutTime = lastCut ? new Date(lastCut.date).getTime() : 0;
-    const now = new Date().getTime();
 
     // 1. Uncut Sales
     const allSales = await db_engine.sales.toArray();
+    const salesById = new Map<string, Sale>(allSales.map((s) => [s.id, s]));
     const uncutSales = allSales.filter(s => {
       const saleTime = new Date(s.date).getTime();
       // Only include active sales and balance payments since last cut
@@ -1810,11 +1859,13 @@ export class StorageService {
       return isNewSale || isNewBalancePayment;
     });
 
-    // 2. Uncut Credit Payments
+    // 2. Uncut Credit Payments (excluir créditos anulados y pagos pay-complete ya contados en sale.balancePaid)
     const credits = await db_engine.credits.toArray();
     const uncutCreditPayments = { cash: 0, card: 0, transfer: 0 };
     credits.forEach(c => {
+      if (c.status === 'cancelled') return;
       (c.payments || []).forEach(p => {
+        if (String(p.id || '').startsWith('pay-complete-')) return;
         if (new Date(p.date).getTime() > lastCutTime) {
           if (p.method === 'Efectivo') uncutCreditPayments.cash += p.amount;
           else if (p.method === 'Tarjeta') uncutCreditPayments.card += p.amount;
@@ -1823,11 +1874,10 @@ export class StorageService {
       });
     });
 
-    // 3. Uncut Expenses
+    // 3. Uncut Expenses (usar updatedAt real si existe para no perder gastos vespertinos)
     const allExpenses = await this.getExpenses();
     const uncutExpensesList = allExpenses.filter(e => {
-      // Use updatedAt if available, fallback to date
-      const expTime = new Date(e.date + 'T12:00:00').getTime();
+      const expTime = e.updatedAt ? new Date(e.updatedAt).getTime() : new Date(e.date + 'T12:00:00').getTime();
       return expTime > lastCutTime;
     });
 
@@ -1835,13 +1885,18 @@ export class StorageService {
       .filter(e => e.paymentMethod === 'Efectivo')
       .reduce((acc, e) => acc + e.amount, 0);
 
-    // 4. Uncut Cash Refunds (Notas de Crédito devueltas en efectivo)
+    // 4. Uncut Cash Refunds: solo restar si la venta original fue de un turno ANTERIOR (<= lastCutTime).
+    // Si la venta original era del mismo turno (> lastCutTime), ya fue excluida de uncutSales; restarla otra vez la descontaría doble.
     const allCN = await db_engine.creditNotes.toArray();
     const cashRefunds = allCN
       .filter(nc => {
         const ncTime = new Date(nc.date).getTime();
         // @ts-ignore
-        return ncTime > lastCutTime && nc.status === 'used' && (nc.refundMethod === 'Efectivo' || !nc.refundMethod) && nc.reason === 'Devolución Directa';
+        const isCashDirect = ncTime > lastCutTime && nc.status === 'used' && (nc.refundMethod === 'Efectivo' || !nc.refundMethod) && nc.reason === 'Devolución Directa';
+        if (!isCashDirect) return false;
+        const origSale = nc.saleId ? salesById.get(nc.saleId) : undefined;
+        if (origSale && new Date(origSale.date).getTime() > lastCutTime) return false;
+        return true;
       })
       .reduce((acc, nc) => acc + nc.originalTotal, 0);
 
@@ -1895,6 +1950,7 @@ export class StorageService {
       nc.status = 'used';
       nc.updatedAt = this.getLocalNowISO();
       await db_engine.creditNotes.put(nc);
+      this.pushToCloud('credit_notes', nc, 'UPDATE');
     }
   }
 
@@ -1913,8 +1969,6 @@ export class StorageService {
 
     // 1. TRACKING SYSTEM (The Source of Truth for Status)
     if (isStatusChange) {
-      // This updates the local sale status and timestamp immediately via db.addOrderTracking
-      // And queues the tracking event for the cloud
       await this.addOrderTracking(id, status, `Cambio de estado: ${oldStatus} -> ${status}`);
     }
 
@@ -1922,8 +1976,6 @@ export class StorageService {
     const updatedSale = await db_engine.sales.get(id) || sale;
 
     // 3. HANDLE DETAILS (Shipping, Images, etc)
-    // If shippingDetails are provided, we MUST update the sale record itself
-    // because order_tracking events don't carry full shipping objects.
     if (shippingDetails) {
       const existingDetails: Partial<ShippingDetails> = updatedSale.shippingDetails || {};
       const newDetails: Partial<ShippingDetails> = shippingDetails || {};
@@ -1931,23 +1983,16 @@ export class StorageService {
       updatedSale.shippingDetails = {
         ...existingDetails,
         ...newDetails,
-        // Explicitly preserve productionImages unless explicitly being updated
         productionImages: newDetails.productionImages !== undefined
           ? newDetails.productionImages
           : existingDetails.productionImages
       } as ShippingDetails;
 
-      // Update timestamp again to reflect the details change
       updatedSale.updatedAt = this.getLocalNowISO();
       updatedSale._synced = false;
 
       await db_engine.sales.put(updatedSale);
       this.pushToCloud('sales', updatedSale);
-    } else if (isStatusChange) {
-      // If ONLY status changed, addOrderTracking already updated local sale and queued tracking event.
-      // We might want to push the Sale update too just in case, but it's redundant if the Trigger works.
-      // However, for safety (legacy sync support), we can push the sale too.
-      // But let's rely on Tracking for status to avoid race conditions.
     }
 
     // AUTO-CLOSE ORDER: If delivered and fully paid
@@ -1966,9 +2011,6 @@ export class StorageService {
       b.active = false;
       b.updatedAt = this.getLocalNowISO();
       await db_engine.branches.put(b);
-      const settings = await this.getSettings();
-      // Redundant immediate push removed
-      // this.pushToCloud('branches', b);
     }
   }
 
@@ -1989,12 +2031,10 @@ export class StorageService {
     if (newDocumentType === 'FACTURA' && sale.documentType !== 'FACTURA') {
       const settings = await this.getSettings();
 
-      // Validate billing range is configured
       if (!settings.billingRangeStart || !settings.billingRangeEnd) {
         throw new Error('Rango de facturación no configurado. Ve a Configuración > Facturación.');
       }
 
-      // Validaciones de Factura
       const nextNum = settings.currentInvoiceNumber;
       const startParts = settings.billingRangeStart.split('-');
       const endParts = settings.billingRangeEnd.split('-');
@@ -2015,20 +2055,18 @@ export class StorageService {
     }
 
     // Actualizar venta
-    const balancePaidAmount = sale.balance || 0;  // Save amount before clearing
+    const balancePaidAmount = sale.balance || 0;
     sale.deposit = (sale.deposit || 0) + balancePaidAmount;
     sale.balance = 0;
-    sale.isOrder = false; // Ya no está pendiente de pago
+    sale.isOrder = false;
     sale.folio = newFolio;
     sale.documentType = newDocType;
     sale.cai = newCAI;
-    sale.updatedAt = this.getLocalNowISO(); // CRITICAL: Update for multi-device sync
+    sale.updatedAt = this.getLocalNowISO();
     sale._synced = false;
 
-    // CASH FLOW TRACKING: Record payment date, method, and amount for today's cash flow
-    sale.balancePaymentDate = this.getLocalNowISO(); // Payment received TODAY
-    sale.balancePaid = balancePaidAmount; // Store exact amount for cash cut calculation
-    // Determine payment method from paymentDetails
+    sale.balancePaymentDate = this.getLocalNowISO();
+    sale.balancePaid = balancePaidAmount;
     if (paymentDetails.cash && paymentDetails.cash > 0) {
       sale.balancePaymentMethod = 'Efectivo';
     } else if (paymentDetails.card && paymentDetails.card > 0) {
@@ -2037,16 +2075,17 @@ export class StorageService {
       sale.balancePaymentMethod = 'Transferencia';
     }
 
-    // Merge payment details BEFORE pushing to cloud (avoid double-save mismatch)
     sale.paymentDetails = { ...sale.paymentDetails, ...paymentDetails };
 
     await db_engine.sales.put(sale);
     this.pushToCloud('sales', sale);
 
-    // ALSO SYNC WITH CREDIT ACCOUNT IF EXISTS
+    // ALSO SYNC WITH CREDIT ACCOUNT IF EXISTS (match by UUID or legacy folio)
     try {
-      const credit = await db_engine.credits.where('saleId').equals(sale.folio).first();
-      if (credit && credit.status !== 'paid') {
+      const credit =
+        (await db_engine.credits.where('saleId').equals(sale.id).first()) ||
+        (await db_engine.credits.where('saleId').equals(sale.folio).first());
+      if (credit && credit.status !== 'paid' && credit.status !== 'cancelled') {
         credit.paidAmount = credit.totalAmount;
         credit.status = 'paid';
         credit.updatedAt = this.getLocalNowISO();
@@ -2154,10 +2193,11 @@ export class StorageService {
 
     const itemsHtml = (sale.items || []).map(item => `
         <tr style="border-bottom: 1px dashed #eee;">
-          <td style="padding: 5px 0;">${item.quantity} x ${item.name}</td>
-          <td style="padding: 5px 0; text-align: right;">L ${(item.price * item.quantity).toFixed(2)}</td>
+          <td style="padding: 5px 0;">${Number(item.quantity || 0)} x ${escapeHtml(item.name)}</td>
+          <td style="padding: 5px 0; text-align: right;">L ${(Number(item.price || 0) * Number(item.quantity || 0)).toFixed(2)}</td>
         </tr>
     `).join('');
+    const logoSrc = safeImgSrc(settings.logo);
 
     return `
       <!DOCTYPE html>
@@ -2184,21 +2224,21 @@ export class StorageService {
       </head>
       <body>
         <div class="center">
-          ${settings.logo ? `<img src="${settings.logo}" style="max-height: 50px; margin-bottom: 5px;">` : ''}
-          <h2 style="margin: 0; font-size: 14px;">${settings.name}</h2>
-          <p style="margin: 2px 0;">RTN: ${settings.rtn}</p>
-          <p style="margin: 2px 0;">${settings.address}</p>
-          <p style="margin: 2px 0;">Tel: ${settings.phone}</p>
+          ${logoSrc ? `<img src="${escapeHtml(logoSrc)}" style="max-height: 50px; margin-bottom: 5px;">` : ''}
+          <h2 style="margin: 0; font-size: 14px;">${escapeHtml(settings.name)}</h2>
+          <p style="margin: 2px 0;">RTN: ${escapeHtml(settings.rtn)}</p>
+          <p style="margin: 2px 0;">${escapeHtml(settings.address)}</p>
+          <p style="margin: 2px 0;">Tel: ${escapeHtml(settings.phone)}</p>
           <div class="hr"></div>
-          <p class="bold" style="font-size: 14px;">${title}</p>
-          <p class="bold">NO.${sale.folio}</p>
-          <p style="font-size: 10px;">${dateStr}</p>
+          <p class="bold" style="font-size: 14px;">${escapeHtml(title)}</p>
+          <p class="bold">NO.${escapeHtml(sale.folio)}</p>
+          <p style="font-size: 10px;">${escapeHtml(dateStr)}</p>
           ${isFiscal ? `<p style="font-size: 10px; margin: 2px 0;">Moneda: Lempira (L)</p>` : ''}
         </div>
 
         <div class="hr"></div>
-        <p><strong>Cliente:</strong> ${customer?.name || sale.customerName || 'Consumidor Final'}</p>
-        ${customer?.rtn ? `<p><strong>RTN:</strong> ${customer.rtn}</p>` : ''}
+        <p><strong>Cliente:</strong> ${escapeHtml(customer?.name || sale.customerName || 'Consumidor Final')}</p>
+        ${customer?.rtn ? `<p><strong>RTN:</strong> ${escapeHtml(customer.rtn)}</p>` : ''}
 
         <div class="hr"></div>
         <table>
@@ -2207,46 +2247,46 @@ export class StorageService {
 
         <div class="hr"></div>
         <div class="bold">
-          <div class="row"><span>Subtotal:</span><span>L ${sale.subtotal.toFixed(2)}</span></div>
-          <div class="row"><span>ISV(15%):</span><span>L ${sale.taxAmount.toFixed(2)}</span></div>
-          ${sale.discount > 0 ? `<div class="row"><span>Descuento:</span><span>-L ${sale.discount.toFixed(2)}</span></div>` : ''}
+          <div class="row"><span>Subtotal:</span><span>L ${Number(sale.subtotal || 0).toFixed(2)}</span></div>
+          <div class="row"><span>ISV(15%):</span><span>L ${Number(sale.taxAmount || 0).toFixed(2)}</span></div>
+          ${sale.discount > 0 ? `<div class="row"><span>Descuento:</span><span>-L ${Number(sale.discount).toFixed(2)}</span></div>` : ''}
 
           <div class="hr" style="border-top-style: solid;"></div>
-          <div class="row" style="font-size: 14px;"><span>TOTAL:</span><span>L ${sale.total.toFixed(2)}</span></div>
+          <div class="row" style="font-size: 14px;"><span>TOTAL:</span><span>L ${Number(sale.total || 0).toFixed(2)}</span></div>
           
           ${isOrder ? `
             <div class="hr"></div>
-            <div class="row"><span>ANTICIPO:</span><span>L ${(sale.deposit || 0).toFixed(2)}</span></div>
-            <div class="row" style="font-size: 14px;"><span>PENDIENTE:</span><span>L ${(sale.balance || 0).toFixed(2)}</span></div>
+            <div class="row"><span>ANTICIPO:</span><span>L ${Number(sale.deposit || 0).toFixed(2)}</span></div>
+            <div class="row" style="font-size: 14px;"><span>PENDIENTE:</span><span>L ${Number(sale.balance || 0).toFixed(2)}</span></div>
           ` : ''}
         </div>
 
         <div class="hr"></div>
-        <p><strong>Pago:</strong> ${sale.paymentMethod}</p>
-        ${!isOrder && sale.paymentDetails?.cash ? `<p>Efectivo: L ${sale.paymentDetails.cash.toFixed(2)}</p>` : ''}
-        ${!isOrder && sale.paymentDetails?.cash && sale.paymentDetails.cash >= sale.total ? `<p>Cambio: L ${(sale.paymentDetails.cash - sale.total).toFixed(2)}</p>` : ''}
+        <p><strong>Pago:</strong> ${escapeHtml(sale.paymentMethod)}</p>
+        ${!isOrder && sale.paymentDetails?.cash ? `<p>Efectivo: L ${Number(sale.paymentDetails.cash).toFixed(2)}</p>` : ''}
+        ${!isOrder && sale.paymentDetails?.cash && sale.paymentDetails.cash >= sale.total ? `<p>Cambio: L ${(Number(sale.paymentDetails.cash) - Number(sale.total || 0)).toFixed(2)}</p>` : ''}
 
         ${isFiscal ? `
           <div class="hr"></div>
           <div style="font-size: 10px; word-break: break-all;">
-            <p><strong>CAI:</strong> ${sale.cai || settings.cai}</p>
-            <p><strong>Rango Atzr:</strong><br/>${settings.billingRangeStart} al ${settings.billingRangeEnd}</p>
-            <p><strong>Fecha Límite:</strong> ${settings.billingDeadline}</p>
+            <p><strong>CAI:</strong> ${escapeHtml(sale.cai || settings.cai)}</p>
+            <p><strong>Rango Atzr:</strong><br/>${escapeHtml(settings.billingRangeStart)} al ${escapeHtml(settings.billingRangeEnd)}</p>
+            <p><strong>Fecha Límite:</strong> ${escapeHtml(settings.billingDeadline)}</p>
             ${isElectronicDfe ? `
               <div class="hr"></div>
-              <p><strong>CAEE (Art. 35-A):</strong><br/>${resolvedCaee}</p>
-              <p><strong>Consulta SAR (URL):</strong><br/>${resolvedConsultUrl}</p>
+              <p><strong>CAEE (Art. 35-A):</strong><br/>${escapeHtml(resolvedCaee)}</p>
+              <p><strong>Consulta SAR (URL):</strong><br/>${escapeHtml(resolvedConsultUrl)}</p>
               ${dfeCfg.mode === 'DFE_PRUEBAS' ? `<p style="margin-top:4px;">[MODO PRUEBAS — PRE-PROTOCOLO ART. 58]</p>` : ''}
             ` : ''}
           </div>
         ` : ''}
 
         <div class="footer center">
-          <p class="bold">${settings.thanksMessage || '¡Gracias por su compra!'}</p>
+          <p class="bold">${escapeHtml(settings.thanksMessage || '¡Gracias por su compra!')}</p>
           <div style="font-size: 8px; margin-top: 5px; text-align: left;">
-            ${settings.warrantyPolicy ? `<p><strong>Garantía:</strong> ${settings.warrantyPolicy}</p>` : ''}
-            ${settings.returnPolicy ? `<p><strong>Devoluciones:</strong> ${settings.returnPolicy}</p>` : ''}
-            ${isElectronicDfe ? `<p style="margin-top:6px; line-height:1.35;">${ART_35B_GRAPHIC_LEGEND}</p>` : ''}
+            ${settings.warrantyPolicy ? `<p><strong>Garantía:</strong> ${escapeHtml(settings.warrantyPolicy)}</p>` : ''}
+            ${settings.returnPolicy ? `<p><strong>Devoluciones:</strong> ${escapeHtml(settings.returnPolicy)}</p>` : ''}
+            ${isElectronicDfe ? `<p style="margin-top:6px; line-height:1.35;">${escapeHtml(ART_35B_GRAPHIC_LEGEND)}</p>` : ''}
           </div>
           <hr/>
           <p>${isElectronicDfe ? 'REPRESENTACIÓN GRÁFICA DFE — ACUERDO 739-2026' : (isFiscal ? 'ORIGINAL: CLIENTE / COPIA: EMISOR' : 'ESTE NO ES UN DOCUMENTO FISCAL')}</p>
@@ -2258,7 +2298,7 @@ export class StorageService {
 
   async generateCreditContractHTML(sale: Sale, customer: Customer, settings: CompanySettings): Promise<string> {
     const today = new Date().toLocaleDateString('es-HN', { day: 'numeric', month: 'long', year: 'numeric' });
-    const amount = sale.total - (sale.paymentDetails?.credit || 0);
+    const logoSrc = safeImgSrc(settings.logo);
 
     return `
       <html>
@@ -2278,20 +2318,20 @@ export class StorageService {
       </head>
       <body>
         <div class="header">
-          ${settings.logo ? `<img src="${settings.logo}" class="logo" />` : ''}
+          ${logoSrc ? `<img src="${escapeHtml(logoSrc)}" class="logo" />` : ''}
           <h1>CONTRATO DE VENTA AL CRÉDITO</h1>
-          <p>${settings.name} / RTN: ${settings.rtn}</p>
+          <p>${escapeHtml(settings.name)} / RTN: ${escapeHtml(settings.rtn)}</p>
         </div>
 
-        <p>En la ciudad de ${settings.legalCity || '________'}, a los ${today}, entre <strong>${settings.legalOwnerName || settings.name}</strong>, en adelante designado como EL VENDEDOR, y el Sr(a). <strong>${customer.name}</strong>, identificado con Identidad / RTN <strong>${customer.dni || customer.rtn || '________'}</strong>, en adelante designado como EL COMPRADOR, se conviene lo siguiente:</p>
+        <p>En la ciudad de ${escapeHtml(settings.legalCity || '________')}, a los ${escapeHtml(today)}, entre <strong>${escapeHtml(settings.legalOwnerName || settings.name)}</strong>, en adelante designado como EL VENDEDOR, y el Sr(a). <strong>${escapeHtml(customer.name)}</strong>, identificado con Identidad / RTN <strong>${escapeHtml(customer.dni || customer.rtn || '________')}</strong>, en adelante designado como EL COMPRADOR, se conviene lo siguiente:</p>
 
         <div class="section">
           <p class="bold text-lg">CLÁUSULAS:</p>
-          <p><strong>PRIMERA(Objeto):</strong> EL VENDEDOR vende a EL COMPRADOR los productos detallados en la factura/ticket No. <strong>${sale.folio}</strong> por un valor total de <strong>L ${sale.total.toFixed(2)}</strong>.</p>
+          <p><strong>PRIMERA(Objeto):</strong> EL VENDEDOR vende a EL COMPRADOR los productos detallados en la factura/ticket No. <strong>${escapeHtml(sale.folio)}</strong> por un valor total de <strong>L ${Number(sale.total || 0).toFixed(2)}</strong>.</p>
 
-          <p><strong>SEGUNDA(Condiciones de Pago):</strong> EL COMPRADOR se obliga a pagar el monto financiado de <strong>L ${(sale.total - (sale.deposit || 0)).toFixed(2)}</strong> en ${sale.paymentDetails?.credit ? 'cuotas mensuales' : 'el plazo estipulado'} según el plan de pagos adjunto.</p>
+          <p><strong>SEGUNDA(Condiciones de Pago):</strong> EL COMPRADOR se obliga a pagar el monto financiado de <strong>L ${(Number(sale.total || 0) - Number(sale.deposit || 0)).toFixed(2)}</strong> en ${sale.paymentDetails?.credit ? 'cuotas mensuales' : 'el plazo estipulado'} según el plan de pagos adjunto.</p>
 
-          <p><strong>TERCERA(Intereses):</strong> EL COMPRADOR acepta una tasa de interés mensual del <strong>${settings.defaultCreditRate}%</strong> sobre saldos pendientes.</p>
+          <p><strong>TERCERA(Intereses):</strong> EL COMPRADOR acepta una tasa de interés mensual del <strong>${Number(settings.defaultCreditRate || 0)}%</strong> sobre saldos pendientes.</p>
 
           <p><strong>CUARTA(Incumplimiento):</strong> El atraso en el pago de una o más cuotas dará derecho a EL VENDEDOR a dar por vencido el plazo y exigir el pago total, además de aplicar los recargos por mora correspondientes.</p>
 
@@ -2301,16 +2341,16 @@ export class StorageService {
         <div class="signature-box">
           <div class="signature">
             <p class="bold">EL VENDEDOR</p>
-            <p>${settings.name}</p>
+            <p>${escapeHtml(settings.name)}</p>
           </div>
           <div class="signature">
             <p class="bold">EL COMPRADOR</p>
-            <p>${customer.name}</p>
+            <p>${escapeHtml(customer.name)}</p>
           </div>
         </div>
 
         <div style="margin-top: 40px; font-size: 10px; color: #666; text-align: center;">
-          Documento generado el ${new Date().toLocaleString()} por Creativos Gift POS.
+          Documento generado el ${escapeHtml(new Date().toLocaleString())} por Creativos Gift POS.
         </div>
       </body>
       </html>
@@ -2319,7 +2359,7 @@ export class StorageService {
 
   async generateCreditPagareHTML(sale: Sale, customer: Customer, settings: CompanySettings): Promise<string> {
     const today = new Date().toLocaleDateString('es-HN', { day: 'numeric', month: 'long', year: 'numeric' });
-    const amountFinanced = sale.total - (sale.deposit || 0);
+    const amountFinanced = Number(sale.total || 0) - Number(sale.deposit || 0);
 
     return `
       <html>
@@ -2342,19 +2382,19 @@ export class StorageService {
           <h1>PAGARÉ</h1>
 
           <div class="text">
-            <p>Yo, <strong>${customer.name}</strong>, mayor de edad, con número de Identidad/RTN <strong>${customer.dni || customer.rtn || '________'}</strong>, por medio del presente documento, me obligo a pagar de forma incondicional a la orden de <strong>${settings.legalOwnerName || settings.name}</strong>, la suma de <strong>${amountFinanced.toFixed(2)} LEMPIRAS (L ${amountFinanced.toFixed(2)})</strong>.</p>
+            <p>Yo, <strong>${escapeHtml(customer.name)}</strong>, mayor de edad, con número de Identidad/RTN <strong>${escapeHtml(customer.dni || customer.rtn || '________')}</strong>, por medio del presente documento, me obligo a pagar de forma incondicional a la orden de <strong>${escapeHtml(settings.legalOwnerName || settings.name)}</strong>, la suma de <strong>${amountFinanced.toFixed(2)} LEMPIRAS (L ${amountFinanced.toFixed(2)})</strong>.</p>
 
-            <p>Dicho pago se realizará en la ciudad de ${settings.legalCity || '________'}, según el plan de amortización estipulado en la Factura No. <strong>${sale.folio}</strong>. El incumplimiento de cualquier pago facultará al acreedor a exigir el total de la deuda restante.</p>
+            <p>Dicho pago se realizará en la ciudad de ${escapeHtml(settings.legalCity || '________')}, según el plan de amortización estipulado en la Factura No. <strong>${escapeHtml(sale.folio)}</strong>. El incumplimiento de cualquier pago facultará al acreedor a exigir el total de la deuda restante.</p>
 
-            <p>Acepto que cualquier saldo en mora devengará un interés adicional del <strong>${settings.defaultCreditRate}%</strong> mensual. En caso de acción judicial, renuncio expresamente a mi domicilio y me someto a los tribunales competentes que el acreedor elija.</p>
+            <p>Acepto que cualquier saldo en mora devengará un interés adicional del <strong>${Number(settings.defaultCreditRate || 0)}%</strong> mensual. En caso de acción judicial, renuncio expresamente a mi domicilio y me someto a los tribunales competentes que el acreedor elija.</p>
           </div>
 
           <div class="footer">
-            <p>En fe de lo cual, firmo el presente en ${settings.legalCity || '________'}, a los ${today}.</p>
+            <p>En fe de lo cual, firmo el presente en ${escapeHtml(settings.legalCity || '________')}, a los ${escapeHtml(today)}.</p>
             <div style="margin-top: 60px;">
               <div class="line"></div>
               <p><strong>HUELLA Y FIRMA DEL DEUDOR</strong></p>
-              <p>${customer.name}</p>
+              <p>${escapeHtml(customer.name)}</p>
             </div>
           </div>
         </div>
@@ -2367,7 +2407,7 @@ export class StorageService {
     if (!sale.isOrder && sale.paymentMethod !== 'Crédito') return "Este documento solo aplica para ventas al crédito.";
 
     const installments = [];
-    const principal = sale.total - (sale.deposit || 0);
+    const principal = Number(sale.total || 0) - Number(sale.deposit || 0);
     const months = (sale as any).creditData?.term || 1;
     const monthlyAmt = (sale as any).creditData?.monthlyPayment || (principal / months);
 
@@ -2398,8 +2438,8 @@ export class StorageService {
       <body>
         <div class="header">
           <h1>Plan de Pagos</h1>
-          <p>Referencia Venta: <span class="folio">${sale.folio}</span></p>
-          <p>Fecha de Venta: ${new Date(sale.date).toLocaleDateString()}</p>
+          <p>Referencia Venta: <span class="folio">${escapeHtml(sale.folio)}</span></p>
+          <p>Fecha de Venta: ${escapeHtml(new Date(sale.date).toLocaleDateString())}</p>
         </div>
 
         <table>
@@ -2415,8 +2455,8 @@ export class StorageService {
             ${installments.map(ins => `
               <tr>
                 <td>${ins.num}</td>
-                <td>${ins.date}</td>
-                <td>L ${ins.amount.toFixed(2)}</td>
+                <td>${escapeHtml(ins.date)}</td>
+                <td>L ${Number(ins.amount || 0).toFixed(2)}</td>
                 <td>Pendiente</td>
               </tr>
             `).join('')}
@@ -2529,23 +2569,24 @@ export class StorageService {
     const validProducts = products.filter(Boolean) as Product[];
 
     const labels: string[] = [];
+    const logoSrc = safeImgSrc(settings.logo);
     for (const p of validProducts) {
       for (let i = 0; i < labelsPerProduct; i++) {
         labels.push(`
           <div class="label">
-            ${settings.showLogoOnBarcode && settings.logo ? `<img src="${settings.logo}" class="logo" alt="logo">` : ''}
-            <p class="name">${p.name}</p>
+            ${settings.showLogoOnBarcode && logoSrc ? `<img src="${escapeHtml(logoSrc)}" class="logo" alt="logo">` : ''}
+            <p class="name">${escapeHtml(p.name)}</p>
             <svg class="barcode"></svg>
-            <p class="code">${p.code}</p>
-            <p class="price">L ${p.price.toFixed(2)}</p>
+            <p class="code">${escapeHtml(p.code)}</p>
+            <p class="price">L ${Number(p.price || 0).toFixed(2)}</p>
           </div>
         `);
       }
     }
 
-    const bw = settings.barcodeWidth || 50;
-    const bh = settings.barcodeHeight || 25;
-    const logoSize = settings.barcodeLogoSize || 10;
+    const bw = Number(settings.barcodeWidth) || 50;
+    const bh = Number(settings.barcodeHeight) || 25;
+    const logoSize = Number(settings.barcodeLogoSize) || 10;
 
     return `
       <!DOCTYPE html>
@@ -2567,20 +2608,13 @@ export class StorageService {
       <body>
         ${labels.join('')}
         <script>
-          document.querySelectorAll('.label').forEach(lbl => {
-            const code = lbl.querySelector('.code')?.textContent || 'N/A';
-            const svg = lbl.querySelector('.barcode');
+          document.querySelectorAll('.label').forEach(function(lbl) {
+            var code = lbl.querySelector('.code')?.textContent || 'N/A';
+            var svg = lbl.querySelector('.barcode');
             if (svg && code) {
               JsBarcode(svg, code, { format: "CODE128", height: 30, displayValue: false, margin: 0 });
             }
           });
-          // Add print toolbar for preview
-          window.onload = () => {
-            const toolbar = document.createElement('div');
-            toolbar.id = 'print-toolbar';
-            toolbar.innerHTML = '<style>#print-toolbar{position:fixed;top:0;left:0;right:0;background:linear-gradient(135deg,#667eea,#764ba2);padding:12px 20px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 2px 10px rgba(0,0,0,0.2);z-index:9999}@media print{#print-toolbar{display:none!important}}body{padding-top:60px!important}</style><span style="color:white;font-weight:bold;font-size:14px">📋 Previsualización - Etiquetas</span><div style="display:flex;gap:10px"><button onclick="document.getElementById(\\'print-toolbar\\').style.display=\\'none\\';window.print();document.getElementById(\\'print-toolbar\\').style.display=\\'flex\\';" style="background:white;color:#667eea;border:none;padding:8px 20px;border-radius:6px;font-weight:bold;cursor:pointer">🖨️ Imprimir</button><button onclick="window.close();" style="background:rgba(255,255,255,0.2);color:white;border:1px solid rgba(255,255,255,0.3);padding:8px 16px;border-radius:6px;cursor:pointer">✕ Cerrar</button></div>';
-            document.body.insertBefore(toolbar, document.body.firstChild);
-          };
         </script>
       </body>
       </html>
@@ -2600,15 +2634,17 @@ export class StorageService {
     }
 
     const categories = await this.getCategories();
+    const logoSrc = safeImgSrc(settings.logo);
 
     const productCards = productsToShow.map(p => {
       const cat = categories.find(c => c.id === p.categoryId);
+      const pImg = safeImgSrc(p.image);
       return `
         <div class="product-card">
-          ${p.image ? `<img src="${p.image}" alt="${p.name}" class="product-img">` : `<div class="product-img placeholder"><i class="fas fa-box"></i></div>`}
-          <h3>${p.name}</h3>
-          <p class="cat">${cat?.name || 'General'}</p>
-          <p class="price">L ${p.price.toFixed(2)}</p>
+          ${pImg ? `<img src="${escapeHtml(pImg)}" alt="${escapeHtml(p.name)}" class="product-img">` : `<div class="product-img placeholder"><i class="fas fa-box"></i></div>`}
+          <h3>${escapeHtml(p.name)}</h3>
+          <p class="cat">${escapeHtml(cat?.name || 'General')}</p>
+          <p class="price">L ${Number(p.price || 0).toFixed(2)}</p>
           ${p.stock <= p.minStock ? '<span class="low-stock">¡Pocas unidades!</span>' : ''}
         </div>
       `;
@@ -2620,7 +2656,7 @@ export class StorageService {
       <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Catálogo - ${settings.name}</title>
+        <title>Catálogo - ${escapeHtml(settings.name)}</title>
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
         <style>
           * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2644,16 +2680,16 @@ export class StorageService {
       </head>
       <body>
         <div class="header">
-          ${settings.logo ? `<img src="${settings.logo}" alt="Logo">` : ''}
-          <h1>${settings.name}</h1>
-          <p>📍 ${settings.address} | 📞 ${settings.phone}</p>
+          ${logoSrc ? `<img src="${escapeHtml(logoSrc)}" alt="Logo">` : ''}
+          <h1>${escapeHtml(settings.name)}</h1>
+          <p>📍 ${escapeHtml(settings.address)} | 📞 ${escapeHtml(settings.phone)}</p>
         </div>
         <div class="grid">
           ${productCards}
         </div>
         <div class="footer">
-          <p>¿Interesado? <a href="https://wa.me/${settings.whatsappNumber?.replace(/\\D/g, '')}"><i class="fab fa-whatsapp"></i> Escríbenos por WhatsApp</a></p>
-          <p style="margin-top: 10px;">Catálogo generado por ${settings.name}</p>
+          <p>¿Interesado? <a href="https://wa.me/${escapeHtml((settings.whatsappNumber || '').replace(/\D/g, ''))}"><i class="fab fa-whatsapp"></i> Escríbenos por WhatsApp</a></p>
+          <p style="margin-top: 10px;">Catálogo generado por ${escapeHtml(settings.name)}</p>
         </div>
       </body>
       </html>

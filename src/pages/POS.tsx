@@ -495,6 +495,11 @@ export const POS: React.FC<POSProps> = ({
             setReceivedAmount('');
             setDepositAmount('');
             setDeliveryDate('');
+            setPointsUsed(0);
+            setPaymentDetails({});
+            setCreditDownPayment('');
+            setCreditTerm('3');
+            setPaymentMethod('Efectivo');
             setIsPaymentModalOpen(false);
             setIsCartOpen(false);  // Close cart overlay after sale
             // Reset credit note state
@@ -1124,6 +1129,7 @@ export const POS: React.FC<POSProps> = ({
                                     const cn = await db.getCreditNotes();
                                     const found = cn.find(n => (n.folio || '').toLowerCase() === creditNoteFolio.toLowerCase() && n.status === 'active');
                                     if (found && found.remainingAmount > 0) {
+                                        setCreditNoteFolio(found.folio);
                                         setCreditNoteMax(found.remainingAmount);
                                         setCreditNoteAmount(Math.min(found.remainingAmount, total));
                                         setCreditNoteValid(true);
@@ -1418,19 +1424,18 @@ export const POS: React.FC<POSProps> = ({
                     <div className="flex flex-col gap-3">
                         <Button className="w-full py-4 text-lg" icon="print" onClick={async () => {
                             if (lastSale) {
-                                // Use customer name stored in sale record (not selectedCustomer which is null)
-                                const customer = lastSale.customerName ? { name: lastSale.customerName } as Customer : undefined;
-                                const htmlOriginal = await db.generateTicketHTML(lastSale, customer);
+                                const fullCustomer =
+                                    customers.find(c => c.id === lastSale.customerId) ||
+                                    (lastSale.customerName ? ({ name: lastSale.customerName } as Customer) : undefined);
+                                const htmlOriginal = await db.generateTicketHTML(lastSale, fullCustomer);
 
-                                // Print Customer Copy (ORIGINAL)
                                 const { PrinterService } = await import('../services/printerService');
 
                                 const clienteHtml = htmlOriginal.replace('</style>', `
                                     .copy-type { text-align: center; font-weight: bold; font-size: 10px; margin-bottom: 5px; padding: 3px; background: #f0f0f0; }
                                     </style>`).replace('<body>', '<body><div class="copy-type">ORIGINAL: CLIENTE</div>');
-                                PrinterService.printHTML(clienteHtml, 'Ticket Cliente', settings?.autoPrint || true); // Use actual silentMode logic, assume true for POS fast lane unless specified
+                                PrinterService.printHTML(clienteHtml, 'Ticket Cliente', settings?.autoPrint || true);
 
-                                // Print SAR Copy (COPIA FISCAL) after a short delay
                                 setTimeout(() => {
                                     const sarHtml = htmlOriginal.replace('</style>', `
                                         .copy-type { text-align: center; font-weight: bold; font-size: 10px; margin-bottom: 5px; padding: 3px; background: #e0e0e0; border: 1px dashed #666; }
@@ -1445,14 +1450,15 @@ export const POS: React.FC<POSProps> = ({
                                 <p className="text-[10px] font-bold text-gray-400 uppercase text-left ml-1">Documentación de Crédito</p>
                                 <div className="flex gap-2">
                                     <Button variant="outline" size="sm" className="flex-1 text-[10px] py-2" icon="file-contract" onClick={async () => {
-                                        if (lastSale && selectedCustomer && settings) {
-                                            const htmlContrato = await db.generateCreditContractHTML(lastSale, selectedCustomer, settings);
-                                            const htmlPagare = await db.generateCreditPagareHTML(lastSale, selectedCustomer, settings);
-
-                                            // Combine with page break
+                                        const creditCustomer = lastSale ? customers.find(c => c.id === lastSale.customerId) : undefined;
+                                        if (lastSale && creditCustomer && settings) {
+                                            const htmlContrato = await db.generateCreditContractHTML(lastSale, creditCustomer, settings);
+                                            const htmlPagare = await db.generateCreditPagareHTML(lastSale, creditCustomer, settings);
                                             const combinedHtml = htmlContrato + '<div style="page-break-after: always;"></div>' + htmlPagare;
                                             const { PrinterService } = await import('../services/printerService');
-                                            PrinterService.printHTML(combinedHtml);
+                                            PrinterService.printHTML(combinedHtml, `Contrato y Pagaré - ${lastSale.folio}`);
+                                        } else {
+                                            showToast('No se encontró el cliente para imprimir el contrato.', 'error');
                                         }
                                     }}>Contrato y Pagaré</Button>
                                     <Button variant="outline" size="sm" className="flex-1 text-[10px] py-2" icon="list-ol" onClick={async () => {

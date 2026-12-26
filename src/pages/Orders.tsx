@@ -9,6 +9,7 @@ import { BoxfulService } from '../services/boxfulService';
 import { OrderCard } from '../components/Orders/OrderCard';
 import { OrdersBoard } from '../components/Orders/OrdersBoard';
 import { OrderFilters } from '../components/Orders/OrderFilters';
+import { escapeHtml } from '../lib/html';
 
 interface OrdersProps {
     sales: Sale[];
@@ -190,42 +191,42 @@ export const Orders: React.FC<OrdersProps> = ({ sales: allSales, customers, cate
             </head>
             <body>
                 <div class="center">
-                    <div class="title">${s.name}</div>
+                    <div class="title">${escapeHtml(s.name)}</div>
                     <div class="bold">ORDEN DE PRODUCCIÓN</div>
                 </div>
                 <div class="hr"></div>
 
                 <div class="row">
                     <span><strong>FOLIO:</strong></span>
-                    <span class="bold">${order.folio}</span>
+                    <span class="bold">${escapeHtml(order.folio)}</span>
                 </div>
                 <div class="row">
                     <span><strong>CLIENTE:</strong></span>
-                    <span class="bold">${customerName}</span>
+                    <span class="bold">${escapeHtml(customerName)}</span>
                 </div>
-                ${customer?.phone ? `<div class="row"><span><strong>TEL:</strong></span><span>${customer.phone}</span></div>` : ''}
+                ${customer?.phone ? `<div class="row"><span><strong>TEL:</strong></span><span>${escapeHtml(customer.phone)}</span></div>` : ''}
                 <div class="row">
                     <span><strong>FECHA:</strong></span>
-                    <span>${new Date(order.date).toLocaleDateString('es-HN')}</span>
+                    <span>${escapeHtml(new Date(order.date).toLocaleDateString('es-HN'))}</span>
                 </div>
                 ${order.deliveryDate ? `
                 <div class="row">
                     <span><strong>ENTREGA:</strong></span>
-                    <span class="bold">${new Date(order.deliveryDate + 'T12:00:00').toLocaleDateString('es-HN', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                    <span class="bold">${escapeHtml(new Date(order.deliveryDate + 'T12:00:00').toLocaleDateString('es-HN', { weekday: 'short', day: 'numeric', month: 'short' }))}</span>
                 </div>
                 ` : ''}
 
-                <div class="status-box">${statusText}</div>
+                <div class="status-box">${escapeHtml(statusText)}</div>
 
                 <div class="section-title">DETALLE DE PRODUCTOS</div>
 
                 ${(order.items || []).map(item => `
                     <div class="item-row">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <span class="item-name">${item.name}</span>
-                            <span class="item-qty">${item.quantity}x</span>
+                            <span class="item-name">${escapeHtml(item.name)}</span>
+                            <span class="item-qty">${Number(item.quantity || 0)}x</span>
                         </div>
-                        ${item.notes ? `<div class="item-notes">📝 ${item.notes}</div>` : ''}
+                        ${item.notes ? `<div class="item-notes">📝 ${escapeHtml(item.notes)}</div>` : ''}
                     </div>
                 `).join('')}
 
@@ -233,15 +234,15 @@ export const Orders: React.FC<OrdersProps> = ({ sales: allSales, customers, cate
 
                 <div class="row">
                     <span><strong>TOTAL:</strong></span>
-                    <span class="bold">L ${order.total.toFixed(2)}</span>
+                    <span class="bold">L ${Number(order.total || 0).toFixed(2)}</span>
                 </div>
                 <div class="row">
                     <span><strong>ANTICIPO:</strong></span>
-                    <span>L ${(order.deposit || 0).toFixed(2)}</span>
+                    <span>L ${Number(order.deposit || 0).toFixed(2)}</span>
                 </div>
                 ${(order.balance || 0) > 0 ? `
                 <div class="balance-box" style="border: 2px solid #000; border-radius: 4px;">
-                    SALDO PENDIENTE: L ${order.balance!.toFixed(2)}
+                    SALDO PENDIENTE: L ${Number(order.balance || 0).toFixed(2)}
                 </div>
                 ` : `
                 <div class="balance-box" style="color: green;">✅ PAGADO</div>
@@ -249,17 +250,17 @@ export const Orders: React.FC<OrdersProps> = ({ sales: allSales, customers, cate
 
                 ${order.shippingDetails?.notes ? `
                 <div class="section-title">NOTAS</div>
-                <div style="font-size: 11px; padding: 3px;">${order.shippingDetails.notes}</div>
+                <div style="font-size: 11px; padding: 3px;">${escapeHtml(order.shippingDetails.notes)}</div>
                 ` : ''}
 
                 ${order.shippingDetails?.address ? `
                 <div class="section-title">DIRECCIÓN</div>
-                <div style="font-size: 10px; padding: 3px;">${order.shippingDetails.address}</div>
+                <div style="font-size: 10px; padding: 3px;">${escapeHtml(order.shippingDetails.address)}</div>
                 ` : ''}
 
                 <div class="hr"></div>
                 <div class="center" style="font-size: 9px; margin-top: 5px;">
-                    <p>Impreso: ${new Date().toLocaleString('es-HN')}</p>
+                    <p>Impreso: ${escapeHtml(new Date().toLocaleString('es-HN'))}</p>
                     <p style="font-weight: 900;">— CONTROL DE PRODUCCIÓN —</p>
                 </div>
             </body>
