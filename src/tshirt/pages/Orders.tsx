@@ -18,11 +18,31 @@ import { fillTemplate, whatsappUrl } from '../lib/whatsapp';
 import { ColorDot, Confirm, Empty, Modal, PhotoViewer, StatusBadge, toast, usePhoto } from '../components/ui';
 import { maybeAutoPrintBoxfulShirtLabel, printShirtShippingLabels } from '../../services/labelPrinter';
 import { TShirtSarInvoiceTrigger } from '../../components/TShirtSarInvoiceTrigger';
+import { db } from '../../services/storageService';
+import type { Sale } from '../../types';
+import { findLinkedActiveSarSale, isWithinSar24hCancellationWindow } from '../../lib/sarDfe';
 
 export { StatusBadge };
 
 type OrderFilter = 'all' | 'por_cobrar' | OrderStatus;
 const VALID_FILTERS = new Set<OrderFilter>(['all', 'por_cobrar', ...STATUS_FLOW, 'cancelado']);
+
+function getActiveStaffForSarCancel(): { uid: string; isAdmin: boolean } {
+  try {
+    const raw = localStorage.getItem('active_user') || localStorage.getItem('creativos_gift_currentUser');
+    if (raw) {
+      const u = JSON.parse(raw);
+      const role = String(u?.role || '').toUpperCase();
+      return {
+        uid: String(u?.firebaseUid || u?.id || 'admin'),
+        isAdmin: role.includes('ADMIN') || role === 'ADMINISTRADOR'
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { uid: 'admin', isAdmin: false };
+}
 
 function readInitialOrderFilter(): OrderFilter {
   try {
@@ -55,11 +75,41 @@ export default function Orders({ navigate }: { navigate?: (s: Section) => void }
   const [visibleCount, setVisibleCount] = useState(25);
   const [viewer, setViewer] = useState<string | null>(null);
   const [cancelOrder, setCancelOrder] = useState<Order | null>(null);
+  const [linkedSarSale, setLinkedSarSale] = useState<Sale | null>(null);
+  const [voidLinkedSar, setVoidLinkedSar] = useState(true);
+  const [sarRefundType, setSarRefundType] = useState<'creditNote' | 'cash'>('creditNote');
+  const [isCancellingOrder, setIsCancellingOrder] = useState(false);
   const [settlingOrder, setSettlingOrder] = useState<Order | null>(null);
   const [settleMethod, setSettleMethod] = useState('');
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState<Order | null>(null);
   const [pdfModal, setPdfModal] = useState<{ orders: Order[]; title: string } | null>(null);
+
+  const activeStaff = useMemo(() => getActiveStaffForSarCancel(), [cancelOrder?.id]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!cancelOrder) {
+      setLinkedSarSale(null);
+      setVoidLinkedSar(true);
+      setSarRefundType('creditNote');
+      return;
+    }
+    db.getSales()
+      .then((allSales) => {
+        if (!alive) return;
+        const found = findLinkedActiveSarSale(cancelOrder, allSales);
+        setLinkedSarSale(found);
+        setVoidLinkedSar(Boolean(found) && activeStaff.isAdmin);
+        setSarRefundType('creditNote');
+      })
+      .catch(() => {
+        if (alive) setLinkedSarSale(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cancelOrder, activeStaff.isAdmin]);
 
   const settleableMethods = useMemo(() => {
     const list = settings.paymentMethods.filter((m) => !m.toLowerCase().includes('pendiente'));
@@ -356,90 +406,189 @@ export default function Orders({ navigate }: { navigate?: (s: Section) => void }
         }}
       />
 
-      {cancelOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900">
-                  Cancelar o Devolución · {folioLabel(cancelOrder.folio)}
-                </h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  Cliente: {cancelOrder.shipTo.name || 'Consumidor'} · {cancelOrder.items.length} prenda(s)
+      {cancelOrder && (() => {
+        const sarFolio = linkedSarSale?.folio || cancelOrder.sarFolio || '';
+        const hasLinkedSar = Boolean(linkedSarSale || sarFolio);
+        const within24h = isWithinSar24hCancellationWindow(
+          linkedSarSale?.date || (cancelOrder.sarIssuedAt ? new Date(cancelOrder.sarIssuedAt).toISOString() : undefined)
+        );
+
+        const executeCancel = async (returnAsReadyMade: boolean) => {
+          if (isCancellingOrder) return;
+          setIsCancellingOrder(true);
+          try {
+            const err = setOrderStatus(cancelOrder.id, 'cancelado', { returnAsReadyMade });
+            if (err) {
+              toast(err, 'error');
+              return;
+            }
+            let sarMsg = '';
+            if (linkedSarSale && voidLinkedSar && activeStaff.isAdmin) {
+              try {
+                await db.cancelSale(linkedSarSale.id, activeStaff.uid, sarRefundType, 'Efectivo');
+                sarMsg =
+                  sarRefundType === 'creditNote'
+                    ? ` · Factura SAR ${linkedSarSale.folio} anulada con Nota de Crédito.`
+                    : ` · Factura SAR ${linkedSarSale.folio} anulada (devolución efectivo).`;
+              } catch (sarErr: any) {
+                console.error('Error anulando factura SAR vinculada:', sarErr);
+                sarMsg = ` · Aviso: anula manualmente la factura ${linkedSarSale.folio} en Historial.`;
+              }
+            } else if (hasLinkedSar) {
+              sarMsg = ` · Recuerda anular la Factura SAR ${sarFolio} en Historial → Ventas.`;
+            }
+
+            const baseMsg = returnAsReadyMade
+              ? '¡Prenda reingresada como Prenda Ya Estampada (Stock Inmediato)!'
+              : 'Pedido cancelado. Stock devuelto a camisas en blanco.';
+            toast(`${baseMsg}${sarMsg}`, 'ok');
+            setCancelOrder(null);
+          } finally {
+            setIsCancellingOrder(false);
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Cancelar o Devolución · {folioLabel(cancelOrder.folio)}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Cliente: {cancelOrder.shipTo.name || 'Consumidor'} · {cancelOrder.items.length} prenda(s)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isCancellingOrder}
+                  onClick={() => setCancelOrder(null)}
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {hasLinkedSar && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50/90 p-3.5 text-xs text-rose-950 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <span className="mt-0.5 text-base">🧾</span>
+                    <div className="min-w-0">
+                      <p className="font-black uppercase tracking-wide text-rose-900">
+                        Factura SAR vinculada: {sarFolio}
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-rose-800">
+                        {within24h
+                          ? 'Emitida hace menos de 24h (dentro de plazo Art. 41 Acuerdo 739-2026).'
+                          : 'Emitida hace más de 24h — se recomienda generar Nota de Crédito SAR.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {linkedSarSale && activeStaff.isAdmin ? (
+                    <div className="space-y-2 border-t border-rose-200/80 pt-2">
+                      <label className="flex cursor-pointer items-center gap-2 font-bold text-rose-950">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-rose-600"
+                          checked={voidLinkedSar}
+                          onChange={(e) => setVoidLinkedSar(e.target.checked)}
+                        />
+                        <span>Anular también esta Factura SAR en Libros SAR</span>
+                      </label>
+                      {voidLinkedSar && (
+                        <div className="grid grid-cols-2 gap-1.5 pl-6">
+                          <button
+                            type="button"
+                            onClick={() => setSarRefundType('creditNote')}
+                            className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                              sarRefundType === 'creditNote'
+                                ? 'border-rose-600 bg-rose-600 text-white'
+                                : 'border-rose-200 bg-white text-rose-800'
+                            }`}
+                          >
+                            Nota de Crédito (SAR)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSarRefundType('cash')}
+                            className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                              sarRefundType === 'cash'
+                                ? 'border-rose-600 bg-rose-600 text-white'
+                                : 'border-rose-200 bg-white text-rose-800'
+                            }`}
+                          >
+                            Devolución Efectivo
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="border-t border-rose-200/80 pt-2 text-[11px] font-semibold text-rose-800">
+                      ⚠️ Solo un Administrador puede anular la factura fiscal {sarFolio} en Historial → Ventas.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <p className="font-bold">¿Cómo deseas reingresar la prenda al inventario?</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
+                  Si el pedido fue <strong>pago contra entrega</strong> y el cliente regresó la camisa ya estampada, guárdala como <strong>Prenda Ya Estampada</strong> para que quede disponible para entrega inmediata en esa talla y diseño, sin mezclarla con camisas lisas vírgenes.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setCancelOrder(null)}
-                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                ✕
-              </button>
-            </div>
 
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              <p className="font-bold">¿Cómo deseas reingresar la prenda al inventario?</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
-                Si el pedido fue <strong>pago contra entrega</strong> y el cliente regresó la camisa ya estampada, guárdala como <strong>Prenda Ya Estampada</strong> para que quede disponible para entrega inmediata en esa talla y diseño, sin mezclarla con camisas lisas vírgenes.
-              </p>
-            </div>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isCancellingOrder}
+                  onClick={() => void executeCancel(true)}
+                  className="flex w-full items-center justify-between rounded-2xl border-2 border-indigo-200 bg-indigo-50/70 p-3 text-left transition hover:border-indigo-600 hover:bg-indigo-50 disabled:opacity-60"
+                >
+                  <div>
+                    <div className="text-xs font-black text-indigo-950">
+                      {isCancellingOrder ? '⏳ Procesando cancelación…' : '⚡ Sí, la prenda ya está estampada'}
+                    </div>
+                    <div className="text-[11px] text-indigo-700">
+                      Guardar en "Prendas Listas" para venta o entrega inmediata en esa talla
+                    </div>
+                  </div>
+                  <span className="text-xl">👕</span>
+                </button>
 
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const err = setOrderStatus(cancelOrder.id, 'cancelado', { returnAsReadyMade: true });
-                  if (err) toast(err, 'error');
-                  else toast(`¡Prenda reingresada como Prenda Ya Estampada (Stock Inmediato)!`, 'ok');
-                  setCancelOrder(null);
-                }}
-                className="flex w-full items-center justify-between rounded-2xl border-2 border-indigo-200 bg-indigo-50/70 p-3 text-left transition hover:border-indigo-600 hover:bg-indigo-50"
-              >
-                <div>
-                  <div className="text-xs font-black text-indigo-950">
-                    ⚡ Sí, la prenda ya está estampada
+                <button
+                  type="button"
+                  disabled={isCancellingOrder}
+                  onClick={() => void executeCancel(false)}
+                  className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 p-3 text-left transition hover:border-slate-400 hover:bg-white disabled:opacity-60"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">
+                      {isCancellingOrder ? '⏳ Procesando cancelación…' : '👕 Era camisa lisa (sin estampar)'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Devolver a inventario regular de camisas vírgenes en blanco
+                    </div>
                   </div>
-                  <div className="text-[11px] text-indigo-700">
-                    Guardar en "Prendas Listas" para venta o entrega inmediata en esa talla
-                  </div>
-                </div>
-                <span className="text-xl">👕</span>
-              </button>
+                  <span className="text-xl">↩️</span>
+                </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const err = setOrderStatus(cancelOrder.id, 'cancelado', { returnAsReadyMade: false });
-                  if (err) toast(err, 'error');
-                  else toast(`Pedido cancelado. Stock devuelto a camisas en blanco.`);
-                  setCancelOrder(null);
-                }}
-                className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 p-3 text-left transition hover:border-slate-400 hover:bg-white"
-              >
-                <div>
-                  <div className="text-xs font-bold text-slate-800">
-                    👕 Era camisa lisa (sin estampar)
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Devolver a inventario regular de camisas vírgenes en blanco
-                  </div>
-                </div>
-                <span className="text-xl">↩️</span>
-              </button>
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={() => setCancelOrder(null)}
-                className="btn-ghost text-xs text-slate-500"
-              >
-                No cancelar, mantener pedido
-              </button>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={isCancellingOrder}
+                  onClick={() => setCancelOrder(null)}
+                  className="btn-ghost text-xs text-slate-500 disabled:opacity-40"
+                >
+                  No cancelar, mantener pedido
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <Modal
         open={Boolean(settlingOrder)}

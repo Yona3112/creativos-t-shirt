@@ -269,7 +269,7 @@ service cloud.firestore {
                'thanksMessage', 'warrantyPolicy', 'returnPolicy', 'barcodeWidth',
                'barcodeHeight', 'showLogoOnBarcode', 'barcodeLogoSize', 'legalOwnerName',
                'legalCity', 'darkMode', 'enableBeep', 'currentSeason', 'deviceId',
-               'boxfulSandbox', 'updatedAt'
+               'boxfulSandbox', 'sarDfeConfig', 'updatedAt'
              ]) &&
              validStr(data.id, 1, 40) &&
              validStr(data.name, 1, 160) &&
@@ -283,6 +283,7 @@ service cloud.firestore {
              isValidOptionalNumber('currentProductCode', 0, 999999999) &&
              isValidOptionalNumber('currentQuoteNumber', 0, 999999999) &&
              isValidOptionalBool('boxfulSandbox') &&
+             isValidOptionalMap('sarDfeConfig') &&
              isValidOptionalTimestampOrIso('updatedAt');
     }
 

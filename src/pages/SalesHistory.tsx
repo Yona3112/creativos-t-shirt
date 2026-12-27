@@ -233,7 +233,58 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ sales, customers, us
                                 className="w-full sm:w-auto"
                             />
                         </div>
-                        <div className="overflow-x-auto">
+                        {/* Vista Móvil (< md): Tarjetas táctiles modernas */}
+                        <div className="md:hidden divide-y divide-slate-100">
+                            {paginatedSales.map(s => {
+                                const client = customers.find(c => c.id === s.customerId);
+                                const clientName = client?.name || 'Consumidor Final';
+                                const clientRTN = client?.rtn;
+                                const isInvoice = s.documentType === 'FACTURA';
+
+                                return (
+                                    <div key={s.id} className="p-4 space-y-2.5 bg-white active:bg-slate-50/80 transition-colors">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                    <span className="font-mono text-xs font-extrabold text-slate-900">{s.folio}</span>
+                                                    <Badge variant={isInvoice ? 'info' : 'default'}>{isInvoice ? 'Factura' : 'Ticket'}</Badge>
+                                                    <Badge variant={s.status === 'active' ? 'success' : 'danger'}>{s.status === 'active' ? 'Válida' : 'Anulada'}</Badge>
+                                                </div>
+                                                <p className="text-sm font-bold text-slate-800 truncate mt-1">{clientName}</p>
+                                                {clientRTN && <p className="text-[11px] text-slate-500">RTN: {clientRTN}</p>}
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                                <p className="text-base font-black text-slate-900 tabular-nums">L {Number(s.total || 0).toFixed(2)}</p>
+                                                {s.balance && s.balance > 0 ? (
+                                                    <p className="text-[11px] font-bold text-rose-600 tabular-nums">Pend: L {s.balance.toFixed(2)}</p>
+                                                ) : (
+                                                    <p className="text-[11px] text-slate-400">{new Date(s.date).toLocaleDateString('es-HN')}</p>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {s.items && s.items.length > 0 && (
+                                            <p className="text-xs text-slate-500 line-clamp-1">
+                                                {s.items.map(i => `${i.quantity}× ${i.name}`).join(' · ')}
+                                            </p>
+                                        )}
+                                        <div className="flex items-center justify-end gap-2 pt-1">
+                                            <Button size="sm" variant="secondary" onClick={() => void reprintTicket(s)} icon="print">
+                                                Ticket
+                                            </Button>
+                                            <Button size="sm" variant="primary" onClick={() => { setSelectedSale(s); setDetailsOpen(true); }} icon="eye">
+                                                Detalle
+                                            </Button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                            {paginatedSales.length === 0 && (
+                                <div className="text-center py-10 text-slate-400 text-sm">No se encontraron ventas</div>
+                            )}
+                        </div>
+
+                        {/* Vista Escritorio (md+): Tabla completa */}
+                        <div className="hidden md:block overflow-x-auto">
                             <table className="w-full text-sm text-left">
                                 <thead className="bg-white text-gray-500 font-semibold border-b border-gray-100">
                                     <tr>
@@ -298,7 +349,41 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ sales, customers, us
             {activeTab === 'creditNotes' && (
                 <div className="animate-fade-in">
                     <Card title="Módulo de Notas de Crédito" noPadding>
-                        <div className="overflow-x-auto">
+                        {/* Vista Móvil Notas de Crédito */}
+                        <div className="md:hidden divide-y divide-slate-100">
+                            {creditNotes.map(nc => {
+                                const clientName = customers.find(c => c.id === nc.customerId)?.name || 'Consumidor Final';
+                                return (
+                                    <div key={nc.id} className="p-4 space-y-2 bg-white">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div>
+                                                <div className="flex items-center gap-2">
+                                                    <span className="font-mono text-xs font-extrabold text-slate-900">{nc.folio}</span>
+                                                    <Badge variant={nc.status === 'active' ? 'success' : 'default'}>{nc.status}</Badge>
+                                                </div>
+                                                <p className="text-sm font-bold text-slate-800 mt-1">{clientName}</p>
+                                                <p className="text-[11px] text-slate-400">{new Date(nc.date).toLocaleDateString('es-HN')}</p>
+                                            </div>
+                                            <div className="text-right">
+                                                <p className="text-xs text-slate-400">Orig. L {nc.originalTotal.toFixed(2)}</p>
+                                                <p className="text-base font-black text-emerald-600 tabular-nums">L {nc.remainingAmount.toFixed(2)}</p>
+                                            </div>
+                                        </div>
+                                        <div className="flex justify-end gap-2 pt-1">
+                                            <Button size="sm" variant="secondary" onClick={() => printCreditNote(nc)} icon="print">Imprimir</Button>
+                                            {nc.status === 'active' && nc.remainingAmount > 0 && (
+                                                <Button size="sm" variant="danger" onClick={() => handleRefundCreditNote(nc.id)} icon="money-bill-wave">Reembolsar</Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                            {creditNotes.length === 0 && (
+                                <div className="text-center p-8 text-slate-400 text-sm">No hay notas de crédito registradas.</div>
+                            )}
+                        </div>
+
+                        <div className="hidden md:block overflow-x-auto">
                             <table className="w-full text-sm text-left">
                                 <thead className="bg-gray-50 border-b">
                                     <tr>

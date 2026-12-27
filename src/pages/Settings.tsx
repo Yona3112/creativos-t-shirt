@@ -4,6 +4,7 @@ import { CompanySettings, User, UserRole } from '../types';
 import { Button, Input, Alert, Modal, ConfirmDialog, showToast } from '../components/UIComponents';
 import { updateSettings as updateTShirtSettings } from '../tshirt/lib/actions';
 import {
+  getCaeeWarningBanner,
   getSarDfeConfig,
   saveSarDfeConfig,
   type SarBillingMode,
@@ -63,7 +64,9 @@ const SettingsContent: React.FC<SettingsProps> = ({ onUpdate, section = 'all' })
   const [error, setError] = useState<string | null>(null);
 
   const updateDfe = (patch: Partial<SarDfeConfig>) => {
-    setDfeConfig(saveSarDfeConfig(patch));
+    const next = saveSarDfeConfig(patch);
+    setDfeConfig(next);
+    setSettings((prev) => (prev ? { ...prev, sarDfeConfig: next } : prev));
   };
 
   const [users, setUsers] = useState<User[]>([]);
@@ -85,7 +88,9 @@ const SettingsContent: React.FC<SettingsProps> = ({ onUpdate, section = 'all' })
   useEffect(() => {
     const load = async () => {
       const s = await db.getSettings();
-      setSettings(s);
+      const syncedDfe = getSarDfeConfig(s.sarDfeConfig);
+      setDfeConfig(syncedDfe);
+      setSettings({ ...s, sarDfeConfig: syncedDfe });
       const u = await db.getUsers();
       setUsers(u.filter((user) => user.active !== false));
     };
@@ -446,6 +451,31 @@ const SettingsContent: React.FC<SettingsProps> = ({ onUpdate, section = 'all' })
                     />
                   </div>
                 </div>
+
+                {(() => {
+                  const warn = getCaeeWarningBanner(
+                    dfeConfig.mode === 'DFE_PRUEBAS' ? 'CAEE-SIM-PREVIEW' : undefined,
+                    dfeConfig
+                  );
+                  if (!warn) return null;
+                  return (
+                    <div
+                      className={`rounded-xl border px-3 py-2.5 text-xs ${
+                        warn.level === 'danger'
+                          ? 'border-rose-300 bg-rose-50 text-rose-900'
+                          : 'border-amber-300 bg-amber-50 text-amber-950'
+                      }`}
+                    >
+                      <p className="font-black uppercase tracking-wide">{warn.title}</p>
+                      <p className="mt-0.5 opacity-90">{warn.detail}</p>
+                    </div>
+                  );
+                })()}
+
+                <p className="text-[11px] font-semibold text-indigo-700/80">
+                  <i className="fas fa-cloud-arrow-up mr-1"></i>
+                  Al pulsar <strong>Guardar Cambios</strong>, esta configuración DFE se sincroniza en Firestore para todas las cajas.
+                </p>
               </div>
             </details>
           </section>

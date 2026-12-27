@@ -58,7 +58,12 @@ import {
   buildSarDfeCancellationJson,
   buildSarDfeDocumentJson,
   DEFAULT_SAR_DFE_CONFIG,
-  evaluateArt54ACompliance
+  evaluateArt54ACompliance,
+  findLinkedActiveSarSale,
+  getCaeeWarningBanner,
+  getSarDfeConfig,
+  isSimulatedCaee,
+  isWithinSar24hCancellationWindow
 } from '../src/lib/sarDfe';
 import { buildSingleLabelZpl, buildSingleLabelTspl } from '../src/services/labelPrinter';
 
@@ -1354,6 +1359,86 @@ test('36. PDF Taller compacto: agrupa tallas del mismo color+diseño+ubicación 
   assert.equal(groups[1].resolved.hasPrint, false);
   assert.equal(groups[1].colorName, 'Blanco');
 });
+
+test('37. Ola 5 SAR DFE: sincroniza configuración desde Firestore (nube más reciente gana) y advierte CAEE-SIM', () => {
+  // 1. Nube más reciente prevalece sobre localStorage vacío o viejo
+  const merged = getSarDfeConfig({
+    mode: 'DFE_PRUEBAS',
+    hasElectronicSignature: true,
+    signatureCertSerial: 'SAR-FEA-2027-99',
+    updatedAt: Date.now() + 60_000
+  });
+  assert.equal(merged.mode, 'DFE_PRUEBAS');
+  assert.equal(merged.hasElectronicSignature, true);
+  assert.equal(merged.signatureCertSerial, 'SAR-FEA-2027-99');
+
+  // 2. Detección de CAEE-SIM y niveles de advertencia (warning en pruebas, danger en producción)
+  assert.equal(isSimulatedCaee('CAEE-SIM-1234-ABCD'), true);
+  assert.equal(isSimulatedCaee('CAEE-REAL-9999-8888'), false);
+
+  const warnSim = getCaeeWarningBanner('CAEE-SIM-1234', { ...DEFAULT_SAR_DFE_CONFIG, mode: 'DFE_PRUEBAS' });
+  assert.equal(warnSim?.level, 'warning');
+
+  const warnProdSim = getCaeeWarningBanner('CAEE-SIM-1234', { ...DEFAULT_SAR_DFE_CONFIG, mode: 'DFE_PRODUCCION' });
+  assert.equal(warnProdSim?.level, 'danger');
+
+  const warnProdIncomplete = getCaeeWarningBanner(undefined, {
+    ...DEFAULT_SAR_DFE_CONFIG,
+    mode: 'DFE_PRODUCCION',
+    hasElectronicSignature: false,
+    sarApiBaseUrl: ''
+  });
+  assert.equal(warnProdIncomplete?.level, 'danger');
+
+  const warnProdCertified = getCaeeWarningBanner('CAEE-SAR-OFFICIAL-01', {
+    ...DEFAULT_SAR_DFE_CONFIG,
+    mode: 'DFE_PRODUCCION',
+    hasElectronicSignature: true,
+    sarApiBaseUrl: 'https://api.sar.gob.hn/dfe/v1'
+  });
+  assert.equal(warnProdCertified, null);
+});
+
+test('38. Ola 5 Cancelación 3D vinculada a SAR: detecta factura SAR activa y valida plazo 24h (Art. 41)', () => {
+  const sales: any[] = [
+    {
+      id: 'sale-cancelled',
+      folio: '000-001-01-00000010',
+      documentType: 'FACTURA',
+      status: 'cancelled',
+      originalQuoteId: 'cgs-order:ord-100'
+    },
+    {
+      id: 'sale-ticket',
+      folio: 'TKT-001',
+      documentType: 'TICKET',
+      status: 'active',
+      originalQuoteId: 'cgs-order:ord-100'
+    },
+    {
+      id: 'sale-sar-cgs-ord-100',
+      folio: '000-001-01-00000011',
+      documentType: 'FACTURA',
+      status: 'active',
+      originalQuoteId: 'cgs-order:ord-100',
+      date: '2027-02-01T10:00:00.000Z'
+    }
+  ];
+
+  const found = findLinkedActiveSarSale({ id: 'ord-100' }, sales);
+  assert.ok(found, 'Debe encontrar la factura SAR activa vinculada al pedido 3D');
+  assert.equal(found?.folio, '000-001-01-00000011');
+
+  const none = findLinkedActiveSarSale({ id: 'ord-sin-factura' }, sales);
+  assert.equal(none, null);
+
+  // Ventana de 24 horas Art. 41
+  const now20h = Date.parse('2027-02-02T06:00:00.000Z');
+  const now26h = Date.parse('2027-02-02T12:00:00.000Z');
+  assert.equal(isWithinSar24hCancellationWindow('2027-02-01T10:00:00.000Z', now20h), true);
+  assert.equal(isWithinSar24hCancellationWindow('2027-02-01T10:00:00.000Z', now26h), false);
+});
+
 
 
 

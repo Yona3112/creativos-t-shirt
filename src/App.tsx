@@ -133,7 +133,7 @@ export default function App() {
     };
   }, [authReady, user, publicStore, loadLocalPosData]);
 
-  // Refrescar alertas para la campana del menú (filtradas por rol)
+  // Refrescar alertas para la campana del menú (POS + Camisas 3D, filtradas por rol)
   useEffect(() => {
     if (!authReady || !user || publicStore) return;
     let alive = true;
@@ -143,13 +143,38 @@ export default function App() {
         if (!alive) return;
         const mapped = list
           .filter((n) => !n.action?.page || canAccessPage(user.role, n.action.page))
-          .slice(0, 12)
           .map((n) => ({
             type: n.category === 'stock' ? 'stock' : n.category === 'credit' ? 'credit' : 'order',
             message: `${n.title}: ${n.message}`,
             link: n.action?.page
           }));
-        setLayoutAlerts(mapped);
+
+        // Sumar alertas vivas de Camisas 3D (colores por agotarse y pedidos en taller)
+        const { computeStock, lowColorStockList } = await import('./tshirt/lib/inventory');
+        const lowShirtColors = lowColorStockList(tshirtState, computeStock(tshirtState));
+        if (lowShirtColors.length > 0 && canAccessPage(user.role, 'products')) {
+          const sample = lowShirtColors
+            .slice(0, 3)
+            .map((c) => `${c.color.name} (${c.totalStock})`)
+            .join(', ');
+          mapped.unshift({
+            type: 'stock',
+            message: `Camisas 3D stock bajo: ${lowShirtColors.length} color(es) por agotarse (${sample})`,
+            link: 'products'
+          });
+        }
+        const workshopActive = (tshirtState.orders || []).filter(
+          (o) => !o.deleted && o.status === 'en_produccion'
+        ).length;
+        if (workshopActive > 0 && canAccessPage(user.role, 'workshop')) {
+          mapped.push({
+            type: 'order',
+            message: `Cola de Taller: ${workshopActive} pedido(s) de Camisas 3D pendientes de estampar`,
+            link: 'workshop'
+          });
+        }
+
+        setLayoutAlerts(mapped.slice(0, 14));
       } catch {
         /* ignore */
       }
@@ -160,7 +185,7 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [authReady, user, publicStore, products.length, credits.length, sales.length]);
+  }, [authReady, user, publicStore, products.length, credits.length, sales.length, tshirtState.orders.length, tshirtState.movements.length]);
 
   const badges = useMemo<Record<string, number>>(() => {
     const tshirtOrders = (tshirtState.orders || []).filter((o) => !o.deleted && o.status !== 'cancelado');
@@ -343,7 +368,7 @@ export default function App() {
             </Button>
           </form>
           <p className="mt-6 text-center text-[11px] font-medium text-slate-400">
-            © 2026 Creativos Gift Shop • Sistema Unificado v2.6
+            © 2026 Creativos Gift Shop • Sistema Unificado v2.7
           </p>
         </Card>
         <ToastContainer />

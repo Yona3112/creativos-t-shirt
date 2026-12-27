@@ -68,21 +68,45 @@ export const DEFAULT_SAR_DFE_CONFIG: SarDfeConfig = {
 const LS_SAR_DFE_KEY = 'cgs_sar_dfe_config_v1';
 
 export function getSarDfeConfig(cloudFallback?: Partial<SarDfeConfig> | null): SarDfeConfig {
+  let local: Partial<SarDfeConfig> | null = null;
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(LS_SAR_DFE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<SarDfeConfig>;
-        return {
-          ...DEFAULT_SAR_DFE_CONFIG,
-          ...(cloudFallback || {}),
-          ...parsed
-        };
+        local = JSON.parse(raw) as Partial<SarDfeConfig>;
       }
     }
   } catch {
     /* ignore */
   }
+
+  const cloudTs = Number(cloudFallback?.updatedAt || 0);
+  const localTs = Number(local?.updatedAt || 0);
+
+  if (cloudFallback && (!local || cloudTs >= localTs)) {
+    const merged: SarDfeConfig = {
+      ...DEFAULT_SAR_DFE_CONFIG,
+      ...(local || {}),
+      ...cloudFallback
+    };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LS_SAR_DFE_KEY, JSON.stringify(merged));
+      }
+    } catch {
+      /* ignore */
+    }
+    return merged;
+  }
+
+  if (local) {
+    return {
+      ...DEFAULT_SAR_DFE_CONFIG,
+      ...(cloudFallback || {}),
+      ...local
+    };
+  }
+
   return { ...DEFAULT_SAR_DFE_CONFIG, ...(cloudFallback || {}) };
 }
 
@@ -100,6 +124,53 @@ export function saveSarDfeConfig(patch: Partial<SarDfeConfig>): SarDfeConfig {
     /* ignore */
   }
   return next;
+}
+
+/** Detecta si un código CAEE corresponde a simulación/pruebas locales (no certificado por el SAR) */
+export function isSimulatedCaee(caee?: string | null): boolean {
+  return Boolean(caee && String(caee).trim().toUpperCase().startsWith('CAEE-SIM'));
+}
+
+export interface CaeeWarningBanner {
+  level: 'warning' | 'danger';
+  title: string;
+  detail: string;
+}
+
+/**
+ * Devuelve una advertencia clara cuando se emite o visualiza un CAEE-SIM
+ * o cuando Producción DFE no cuenta con firma avanzada / endpoint oficial SAR.
+ */
+export function getCaeeWarningBanner(
+  caee?: string | null,
+  dfeConfig?: SarDfeConfig | null
+): CaeeWarningBanner | null {
+  const mode = dfeConfig?.mode || 'CAI_VIGENTE';
+  if (isSimulatedCaee(caee)) {
+    if (mode === 'DFE_PRODUCCION') {
+      return {
+        level: 'danger',
+        title: 'ATENCIÓN: CAEE SIMULADO EN MODO PRODUCCIÓN',
+        detail:
+          'Este documento lleva un código CAEE-SIM de simulación (no transmitido ni certificado por el SAR). No sustituye un DFE oficial.'
+      };
+    }
+    return {
+      level: 'warning',
+      title: 'MODO SIMULACIÓN DFE (CAEE-SIM)',
+      detail:
+        'Pre-protocolo Art. 58 · Código CAEE de prueba sin validez tributaria electrónica hasta certificación oficial del SAR.'
+    };
+  }
+  if (mode === 'DFE_PRODUCCION' && (!dfeConfig?.hasElectronicSignature || !dfeConfig?.sarApiBaseUrl?.trim())) {
+    return {
+      level: 'danger',
+      title: 'DFE PRODUCCIÓN SIN CERTIFICACIÓN COMPLETA',
+      detail:
+        'Falta registrar Firma Electrónica Avanzada (Art. 35-A) o URL oficial API del SAR (Art. 58). Mientras tanto se emitirán CAEE-SIM de prueba.'
+    };
+  }
+  return null;
 }
 
 /** Valida formato estándar RTN Honduras (14 dígitos numéricos, ignorando guiones/espacios) */
@@ -518,3 +589,38 @@ export function evaluateArt54ACompliance(
     overallPercent: Math.round((totalReady / checks.length) * 100)
   };
 }
+
+/**
+ * Busca una Factura SAR activa en `pos_sales` vinculada a un pedido de Camisas 3D
+ * (por ID determinístico, sarSaleId, originalQuoteId, shippingDetails.cgsOrderId o sarFolio).
+ */
+export function findLinkedActiveSarSale(
+  order: { id: string; sarSaleId?: string; sarFolio?: string },
+  sales: Sale[]
+): Sale | null {
+  if (!order?.id || !Array.isArray(sales)) return null;
+  const detId = `sale-sar-cgs-${String(order.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const quoteTag = `cgs-order:${order.id}`;
+
+  return (
+    sales.find((s) => {
+      if (!s || s.status !== 'active' || s.documentType !== 'FACTURA') return false;
+      if (s.id === detId) return true;
+      if (order.sarSaleId && s.id === order.sarSaleId) return true;
+      if (s.originalQuoteId === quoteTag) return true;
+      if ((s.shippingDetails as any)?.cgsOrderId === order.id) return true;
+      if (order.sarFolio && s.folio === order.sarFolio) return true;
+      return false;
+    }) || null
+  );
+}
+
+/** Verifica si una factura SAR aún se encuentra dentro del plazo de 24 horas para anulación electrónica (Art. 41 Acuerdo 739-2026) */
+export function isWithinSar24hCancellationWindow(issuedIso?: string | null, nowMs: number = Date.now()): boolean {
+  if (!issuedIso) return false;
+  const issuedMs = Date.parse(issuedIso);
+  if (!Number.isFinite(issuedMs)) return false;
+  const elapsedMs = nowMs - issuedMs;
+  return elapsedMs >= 0 && elapsedMs <= ACUERDO_739_2026_INFO.plazoMaximoAnulacionHoras * 3600 * 1000;
+}
+

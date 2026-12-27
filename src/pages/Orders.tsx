@@ -878,7 +878,7 @@ export const Orders: React.FC<OrdersProps> = ({ sales: allSales, customers, cate
     }, [orderSales, categories]);
 
     return (
-        <div className="space-y-4 h-[calc(100vh-140px)] flex flex-col p-1">
+        <div className="space-y-4 lg:h-[calc(100vh-140px)] flex flex-col p-1 pb-24 lg:pb-1">
             <OrderFilters
                 searchTerm={searchTerm}
                 onSearchChange={setSearchTerm}

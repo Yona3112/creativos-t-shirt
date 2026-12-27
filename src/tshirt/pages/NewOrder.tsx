@@ -878,6 +878,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
   }, [custMode, customer, qc.name, qc.phone, existingPhone]);
 
   const confirmLockRef = useRef(false);
+  const [confirming, setConfirming] = useState(false);
 
   const confirm = async (status: 'en_produccion' | 'borrador') => {
     if (confirmLockRef.current) return;
@@ -891,6 +892,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       return;
     }
     confirmLockRef.current = true;
+    setConfirming(true);
     try {
       setCustomerError(null);
       let cust: Customer | null = customer;
@@ -980,6 +982,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       setDone(order);
     } finally {
       confirmLockRef.current = false;
+      setConfirming(false);
     }
   };
 
@@ -996,7 +999,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       : subtotal + currentDraftQty * unitPrice;
 
   return (
-    <div ref={wizardTopRef} className="space-y-4 pb-36 sm:pb-32">
+    <div ref={wizardTopRef} className="space-y-4 pb-52 lg:pb-32">
       {/* Banner 1-Clic cuando un cliente envía un pedido desde la Tienda 3D */}
       {latestWebOrder && (
         <section className="rounded-[24px] border border-white/10 bg-slate-900/95 p-4 text-white shadow-lg backdrop-blur-xl">
@@ -1958,8 +1961,8 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
         </dl>
 
         <div className="grid grid-cols-2 gap-2">
-          <button className="btn-ghost" onClick={() => confirm('borrador')} disabled={!lines.length}>
-            Guardar borrador
+          <button className="btn-ghost" onClick={() => void confirm('borrador')} disabled={!lines.length || confirming}>
+            {confirming ? 'Guardando…' : 'Guardar borrador'}
           </button>
           <button
             className="btn-ghost text-red-600"
@@ -1969,7 +1972,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
               setMaxStepReached(0);
               setWizardStep(0);
             }}
-            disabled={!lines.length && !draft.photo}
+            disabled={(!lines.length && !draft.photo) || confirming}
           >
             Vaciar
           </button>
@@ -1977,10 +1980,9 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
       </section>
       )}
 
-      {/* BARRA INFERIOR FIJA DEL ASISTENTE (ATRÁS / SIGUIENTE / CONFIRMAR) */}
+      {/* BARRA INFERIOR FIJA DEL ASISTENTE (ATRÁS / SIGUIENTE / CONFIRMAR) — encima del dock móvil */}
       <div
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-black/[0.08] bg-white/95 px-3 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] backdrop-blur-xl sm:px-4 sm:py-3"
-        style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom))' }}
+        className="fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom))] lg:bottom-0 z-30 border-t border-black/[0.08] bg-white/95 px-3 py-2.5 shadow-[0_-8px_28px_rgba(15,23,42,0.09)] backdrop-blur-xl sm:px-4 sm:py-3 lg:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       >
         <div className="mx-auto max-w-2xl space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -1989,7 +1991,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
                 ? `${cartQty} ${cartQty === 1 ? 'prenda' : 'prendas'} en el pedido`
                 : currentDraftLabel}
             </div>
-            <div className="shrink-0 text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+            <div className="shrink-0 text-base font-bold tracking-tight text-slate-900 sm:text-lg tabular-nums">
               {money(bottomBarTotal)}
             </div>
           </div>
@@ -1998,8 +2000,8 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
             <button
               type="button"
               onClick={() => goToWizardStep(wizardStep - 1)}
-              disabled={wizardStep === 0}
-              className="inline-flex min-h-[48px] items-center justify-center rounded-full border border-slate-300 bg-white px-5 text-sm font-bold text-slate-800 shadow-sm transition active:scale-95 disabled:opacity-30"
+              disabled={wizardStep === 0 || confirming}
+              className="inline-flex min-h-[46px] items-center justify-center rounded-full border border-slate-300 bg-white px-5 text-sm font-bold text-slate-800 shadow-sm transition active:scale-95 disabled:opacity-30"
             >
               ← Atrás
             </button>
@@ -2007,7 +2009,7 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
               <button
                 type="button"
                 onClick={() => goToWizardStep(wizardStep + 1)}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
+                className="inline-flex min-h-[46px] items-center justify-center rounded-full bg-slate-900 px-5 text-sm font-bold text-white shadow-md transition hover:bg-slate-800 active:scale-95"
               >
                 Siguiente →
               </button>
@@ -2015,14 +2017,16 @@ export default function NewOrder({ navigate }: { navigate: (s: Section) => void 
               <button
                 type="button"
                 onClick={() => void confirm('en_produccion')}
-                disabled={!lines.length}
-                className={`inline-flex min-h-[48px] items-center justify-center rounded-full px-5 text-sm font-extrabold shadow-md transition active:scale-95 ${
+                disabled={!lines.length || confirming}
+                className={`inline-flex min-h-[46px] items-center justify-center rounded-full px-5 text-sm font-extrabold shadow-md transition active:scale-95 disabled:opacity-60 ${
                   customerCheck.ok
                     ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                     : 'bg-amber-500 text-stone-950 hover:bg-amber-400'
                 }`}
               >
-                {!customerCheck.ok
+                {confirming
+                  ? '⏳ Guardando pedido…'
+                  : !customerCheck.ok
                   ? '🔒 Falta cliente / teléfono o Cons. Final'
                   : paymentMode === 'pending'
                   ? `⏳ Confirmar (Pago Pendiente) · ${money(total)}`

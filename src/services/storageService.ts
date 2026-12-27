@@ -12,6 +12,7 @@ import {
   ART_35B_GRAPHIC_LEGEND,
   buildSarConsultUrl,
   generatePreviewCaee,
+  getCaeeWarningBanner,
   getSarDfeConfig
 } from '../lib/sarDfe';
 import { escapeHtml, safeImgSrc } from '../lib/html';
@@ -312,6 +313,7 @@ export class StorageService {
       const deviceId = `dev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const updated = { ...saved, deviceId };
       await db_engine.settings.put({ id: 'main', ...updated });
+      if (updated.sarDfeConfig) getSarDfeConfig(updated.sarDfeConfig);
       return { ...defaults, ...updated };
     }
 
@@ -321,6 +323,7 @@ export class StorageService {
       return { ...defaults, deviceId };
     }
 
+    if (saved.sarDfeConfig) getSarDfeConfig(saved.sarDfeConfig);
     return { ...defaults, ...saved };
   }
 
@@ -2175,7 +2178,7 @@ export class StorageService {
 
   async generateTicketHTML(sale: Sale, customer?: Customer): Promise<string> {
     const settings = await this.getSettings();
-    const dfeCfg = getSarDfeConfig();
+    const dfeCfg = getSarDfeConfig(settings.sarDfeConfig);
     const isFiscal = sale.documentType === 'FACTURA';
     const isOrder = sale.isOrder && (sale.balance || 0) > 0;
     const isElectronicDfe =
@@ -2188,6 +2191,7 @@ export class StorageService {
     const resolvedConsultUrl = isElectronicDfe
       ? sale.dfeConsultUrl || buildSarConsultUrl(resolvedCaee, dfeCfg.sarConsultBaseUrl)
       : '';
+    const caeeWarning = isElectronicDfe ? getCaeeWarningBanner(resolvedCaee, dfeCfg) : null;
 
     const title = isOrder
       ? 'TICKET DE PEDIDO'
@@ -2283,7 +2287,12 @@ export class StorageService {
               <div class="hr"></div>
               <p><strong>CAEE (Art. 35-A):</strong><br/>${escapeHtml(resolvedCaee)}</p>
               <p><strong>Consulta SAR (URL):</strong><br/>${escapeHtml(resolvedConsultUrl)}</p>
-              ${dfeCfg.mode === 'DFE_PRUEBAS' ? `<p style="margin-top:4px;">[MODO PRUEBAS — PRE-PROTOCOLO ART. 58]</p>` : ''}
+              ${caeeWarning ? `
+                <div style="margin-top:6px; padding:5px; border:1.5px solid #000; text-align:center; font-size:9px; line-height:1.3;">
+                  <div class="bold">⚠ ${escapeHtml(caeeWarning.title)}</div>
+                  <div style="margin-top:2px;">${escapeHtml(caeeWarning.detail)}</div>
+                </div>
+              ` : ''}
             ` : ''}
           </div>
         ` : ''}

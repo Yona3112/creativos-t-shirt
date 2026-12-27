@@ -349,7 +349,7 @@ export const POS: React.FC<POSProps> = ({
 
         playBeep('scan');
         if (existing) setCart(cart.map(item => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item));
-        else setCart([...cart, { ...product, quantity: 1 }]);
+        else setCart([...cart, { ...product, cost: Number(product.cost || 0), quantity: 1 }]);
     };
 
     const shareProductWhatsApp = (e: React.MouseEvent, product: Product) => {
@@ -500,6 +500,10 @@ export const POS: React.FC<POSProps> = ({
             setCreditDownPayment('');
             setCreditTerm('3');
             setPaymentMethod('Efectivo');
+            setEventOccasion('');
+            setEventDate('');
+            setDedication('');
+            setIsImmediateDelivery(true);
             setIsPaymentModalOpen(false);
             setIsCartOpen(false);  // Close cart overlay after sale
             // Reset credit note state
@@ -664,7 +668,7 @@ export const POS: React.FC<POSProps> = ({
             )}
 
             {/* SECCIÓN IZQUIERDA: PRODUCTOS */}
-            <div className="flex-1 flex flex-col gap-4 min-h-0 pb-20 lg:pb-0 min-w-0">
+            <div className="flex-1 flex flex-col gap-4 min-h-0 pb-44 lg:pb-0 min-w-0">
                 <div className="flex gap-2 shrink-0">
                     <Input
                         ref={searchInputRef}
@@ -895,36 +899,36 @@ export const POS: React.FC<POSProps> = ({
                 </div>
             </div>
 
-            {/* BARRA FLOTANTE MÓVIL */}
-            <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-white border-t p-2 shadow-[0_-5px_15px_rgba(0,0,0,0.1)] z-[55]">
+            {/* BARRA FLOTANTE MÓVIL — posicionada sobre el dock inferior para evitar colisiones */}
+            <div className="lg:hidden fixed left-3 right-3 bottom-[calc(62px+env(safe-area-inset-bottom)+8px)] bg-white/95 backdrop-blur-xl border border-slate-200/80 rounded-[22px] p-2.5 shadow-[0_12px_32px_rgba(15,23,42,0.14)] z-30">
                 {/* Customer Selection Button - Mobile */}
                 <button
                     onClick={() => setIsCartOpen(true)}
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2 mb-2 bg-gray-100 rounded-xl text-sm font-bold text-gray-700"
+                    className="w-full flex items-center justify-center gap-2 px-3 py-1.5 mb-2 bg-slate-100/90 hover:bg-slate-200/70 rounded-xl text-xs font-bold text-slate-700 transition-colors"
                 >
                     <i className="fas fa-user text-primary"></i>
-                    <span className={`truncate ${(!selectedCustomer && !isConsumidorFinal) ? 'text-red-500' : ''}`}>
+                    <span className={`truncate ${(!selectedCustomer && !isConsumidorFinal) ? 'text-rose-600' : ''}`}>
                         {selectedCustomer?.name || (isConsumidorFinal ? 'Consumidor Final' : 'Seleccionar Cliente')}
                         {selectedCustomer && (selectedCustomer.giftCoins || selectedCustomer.points || 0) > 0 && (
-                            <span className="ml-2 bg-purple-100 text-purple-700 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 inline-flex">
+                            <span className="ml-2 bg-purple-100 text-purple-700 text-[10px] font-black px-2 py-0.5 rounded-full inline-flex items-center gap-1">
                                 <i className="fas fa-coins text-[8px]"></i> {selectedCustomer.giftCoins || selectedCustomer.points}
                             </span>
                         )}
                     </span>
-                    <i className="fas fa-chevron-right text-gray-400 text-xs ml-auto"></i>
+                    <i className="fas fa-chevron-right text-slate-400 text-[10px] ml-auto"></i>
                 </button>
-                <div className="flex items-center justify-between">
-                    <div onClick={() => setIsCartOpen(true)} className="flex items-center gap-3 cursor-pointer">
-                        <div className="relative">
-                            <i className="fas fa-shopping-cart text-2xl text-primary"></i>
-                            <span className="absolute -top-2 -right-2 bg-red-500 text-white text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center">{totalItems}</span>
+                <div className="flex items-center justify-between gap-2">
+                    <button type="button" onClick={() => setIsCartOpen(true)} className="flex items-center gap-3 text-left active:scale-95 transition-transform">
+                        <div className="relative w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-sm">
+                            <i className="fas fa-shopping-bag text-base"></i>
+                            <span className="absolute -top-1.5 -right-1.5 bg-rose-500 text-white text-[10px] font-black min-w-[20px] h-5 px-1 rounded-full flex items-center justify-center shadow">{totalItems}</span>
                         </div>
                         <div>
-                            <p className="text-[10px] text-gray-400 font-black uppercase leading-none">Total</p>
-                            <p className="text-lg font-black text-gray-800 leading-none">L {total.toFixed(2)}</p>
+                            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none">Total</p>
+                            <p className="text-lg font-black text-slate-900 leading-tight tabular-nums">L {total.toFixed(2)}</p>
                         </div>
-                    </div>
-                    <Button onClick={() => setIsPaymentModalOpen(true)} disabled={cart.length === 0 || (!selectedCustomer && !isConsumidorFinal)} className="px-8">
+                    </button>
+                    <Button onClick={() => setIsPaymentModalOpen(true)} disabled={cart.length === 0 || (!selectedCustomer && !isConsumidorFinal)} className="px-6 py-2.5 rounded-xl font-black">
                         {(!selectedCustomer && !isConsumidorFinal) ? 'Falta Cliente' : 'Cobrar'}
                     </Button>
                 </div>

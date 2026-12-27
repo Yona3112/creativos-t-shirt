@@ -321,6 +321,15 @@ export interface CompanySettings {
   boxfulApiKey?: string;
   boxfulSandbox?: boolean;
   geminiApiKey?: string;
+  sarDfeConfig?: {
+    mode: 'CAI_VIGENTE' | 'DFE_PRUEBAS' | 'DFE_PRODUCCION';
+    hasElectronicSignature: boolean;
+    signatureCertSerial: string;
+    acceptsElectronicPayments: boolean;
+    sarApiBaseUrl: string;
+    sarConsultBaseUrl: string;
+    updatedAt?: number;
+  };
   updatedAt?: string;
 }
 

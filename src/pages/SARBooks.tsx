@@ -12,7 +12,9 @@ import {
     buildSarDfeCancellationJson,
     buildSarDfeDocumentJson,
     evaluateArt54ACompliance,
-    getSarDfeConfig
+    getCaeeWarningBanner,
+    getSarDfeConfig,
+    isSimulatedCaee
 } from '../lib/sarDfe';
 import { downloadTextBlob, openHtmlInPrintModal } from '../services/printerService';
 
@@ -438,8 +440,13 @@ export const SARBooks: React.FC = () => {
 
             {/* Factura Electrónica SAR — Acuerdo 739-2026 */}
             {activeTab === 'dfe739' && (() => {
-                const dfeCfg = getSarDfeConfig();
+                const dfeCfg = getSarDfeConfig(settings?.sarDfeConfig);
                 const report = evaluateArt54ACompliance(settings, dfeCfg);
+                const simulatedCount = filteredSales.filter((s) => isSimulatedCaee(s.caee)).length;
+                const caeeBanner = getCaeeWarningBanner(
+                    simulatedCount > 0 ? 'CAEE-SIM-ACTIVE' : undefined,
+                    dfeCfg
+                );
                 const sampleSale: Sale = filteredSales[0] || {
                     id: 'sample-dfe-739',
                     folio: sarHealth?.nextFolioPreview || settings?.billingRangeStart || '000-001-01-00000001',
@@ -488,6 +495,36 @@ export const SARBooks: React.FC = () => {
 
                 return (
                     <div className="space-y-4">
+                        {caeeBanner && (
+                            <div
+                                className={`rounded-2xl border p-4 shadow-sm ${
+                                    caeeBanner.level === 'danger'
+                                        ? 'border-rose-300 bg-rose-50 text-rose-900'
+                                        : 'border-amber-300 bg-amber-50 text-amber-950'
+                                }`}
+                            >
+                                <div className="flex items-start gap-3">
+                                    <div
+                                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-sm font-black ${
+                                            caeeBanner.level === 'danger'
+                                                ? 'bg-rose-200 text-rose-800'
+                                                : 'bg-amber-200 text-amber-900'
+                                        }`}
+                                    >
+                                        <i className="fas fa-triangle-exclamation"></i>
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="text-xs font-black uppercase tracking-wider">{caeeBanner.title}</p>
+                                        <p className="mt-0.5 text-xs leading-relaxed opacity-90">{caeeBanner.detail}</p>
+                                        {simulatedCount > 0 && (
+                                            <p className="mt-1 text-[11px] font-extrabold">
+                                                Detectadas {simulatedCount} factura(s) con código CAEE-SIM en el período seleccionado.
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
                         <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-950 via-slate-900 to-indigo-900 p-5 text-white shadow-md">
                             <div className="flex flex-wrap items-start justify-between gap-3">
                                 <div className="space-y-1">

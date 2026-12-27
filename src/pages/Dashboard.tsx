@@ -53,9 +53,19 @@ const CustomTooltip = ({ active, payload, label }: any) => {
     return null;
 };
 
-import { isCgsSarMirrorSale, todayIsoHonduras, toHondurasDateKey } from '../lib/unifiedMetrics';
+import {
+  centsToHnl,
+  collectedCentsForOrder,
+  computeTShirtPeriodMetrics,
+  isCgsSarMirrorSale,
+  todayIsoHonduras,
+  toHondurasDateKey
+} from '../lib/unifiedMetrics';
+import { useAppState } from '../tshirt/lib/store';
+import { computeStock, lowColorStockList, parseVKey } from '../tshirt/lib/inventory';
 
 export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales, credits, customers, consumables, expenses, onNavigate }) => {
+  const tshirtState = useAppState();
   const sales = React.useMemo(() => (rawSales || []).filter((s) => !isCgsSarMirrorSale(s)), [rawSales]);
     const getLocalDate = (d?: string | Date | number | null) => toHondurasDateKey(d);
 
@@ -85,19 +95,45 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
         loadNotifications();
     }, [products, credits]); // Reload when data changes
 
+    // Mapa rápido de costos actuales por producto POS (fallback solo para ventas históricas sin item.cost guardado)
+    const productCostMap = useMemo(() => {
+        const m = new Map<string, number>();
+        for (const p of products || []) {
+            if (p?.id) m.set(p.id, Number(p.cost || 0));
+        }
+        return m;
+    }, [products]);
+
+    const brandCostCentsMap = useMemo(() => {
+        const m = new Map<string, number>();
+        for (const b of tshirtState.brands || []) {
+            if (b?.id) m.set(b.id, Number(b.cost || 0));
+        }
+        return m;
+    }, [tshirtState.brands]);
+
+    const resolveSaleCost = (s: Sale): number => {
+        const itemSum = (s.items || []).reduce((sum, item) => {
+            const unitCost =
+                typeof item.cost === 'number' && item.cost > 0
+                    ? item.cost
+                    : productCostMap.get(item.id) || 0;
+            return sum + unitCost * (item.quantity || 0);
+        }, 0);
+        if (typeof s.cost === 'number' && s.cost > 0) return s.cost;
+        return itemSum;
+    };
+
     const stats = useMemo(() => {
-        // --- NEW REVENUE-BASED LOGIC ---
-        // 1. Initial deposits from sales created today
+        // --- INGRESOS COBRADOS HOY (POS Regalos + Camisas 3D sin doble conteo) ---
         const initialDepositsToday = (sales || [])
             .filter(s => getLocalDate(s.date) === today && s.status === 'active')
             .reduce((acc, s) => acc + (s.deposit || 0), 0);
 
-        // 2. Balance payments for orders completed today
         const balancePaymentsToday = (sales || [])
             .filter(s => s.balancePaymentDate && getLocalDate(s.balancePaymentDate) === today && s.status === 'active')
             .reduce((acc, s) => acc + (s.balancePaid || 0), 0);
 
-        // 3. Payments on credit accounts received today
         const creditPaymentsToday = (credits || []).reduce((acc, credit) => {
             const paymentsToday = (credit.payments || [])
                 .filter(p => getLocalDate(p.date) === today)
@@ -105,65 +141,93 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
             return acc + paymentsToday;
         }, 0);
 
-        const totalSalesToday = initialDepositsToday + balancePaymentsToday + creditPaymentsToday;
+        const posSalesToday = initialDepositsToday + balancePaymentsToday + creditPaymentsToday;
+        const tshirtMetrics = computeTShirtPeriodMetrics(tshirtState, { todayIso: today });
+        const tshirtSalesToday = tshirtMetrics.todayCollected;
+        const totalSalesToday = posSalesToday + tshirtSalesToday;
 
-        // Inventory Logic
-        const lowStock = products.filter(p => (p.enableLowStockAlert !== false) && (p.stock || 0) <= (p.minStock || 0)).length;
-        const inventoryValue = products.reduce((acc, p) => acc + ((p.cost || 0) * (p.stock || 0)), 0);
+        // Inventory Logic (POS + Camisas 3D)
+        const lowStock = products.filter(p => p.active !== false && (p.enableLowStockAlert !== false) && (p.stock || 0) <= (p.minStock || 0)).length;
+        const posInventoryValue = products.reduce((acc, p) => acc + ((p.cost || 0) * Math.max(0, p.stock || 0)), 0);
+        const shirtStockInfo = computeStock(tshirtState);
+        const tshirtLowColors = lowColorStockList(tshirtState, shirtStockInfo).length;
+        let tshirtInventoryValue = 0;
+        shirtStockInfo.stock.forEach((qty, key) => {
+            if (qty > 0) {
+                const { brandId } = parseVKey(key);
+                tshirtInventoryValue += qty * centsToHnl(brandCostCentsMap.get(brandId) || 0);
+            }
+        });
+        const inventoryValue = posInventoryValue + tshirtInventoryValue;
 
         // Consumables Logic
         const lowStockConsumables = (consumables || []).filter(c => (c.stock || 0) <= (c.minStock || 0));
 
-        // Orders Logic
+        // Orders Logic (POS + Taller 3D)
         const pendingOrders = (sales || []).filter(s => s.fulfillmentStatus === 'pending' && s.status === 'active').length;
         const designOrders = (sales || []).filter(s => s.fulfillmentStatus === 'design' && s.status === 'active').length;
         const printingOrders = (sales || []).filter(s => s.fulfillmentStatus === 'printing' && s.status === 'active').length;
         const productionOrders = (sales || []).filter(s => s.fulfillmentStatus === 'production' && s.status === 'active').length;
         const readyOrders = (sales || []).filter(s => s.fulfillmentStatus === 'ready' && s.status === 'active').length;
+        const tshirtWorkshopOrders = tshirtMetrics.activeProductionCount;
 
-        // Credits Logic
-        const totalReceivable = (credits || []).filter(c => c.status !== 'cancelled' && c.status !== 'paid').reduce((acc, c) => acc + ((c.totalAmount || 0) - (c.paidAmount || 0)), 0);
+        // Credits + Saldos 3D Logic
+        const posReceivable = (credits || [])
+            .filter(c => c.status !== 'cancelled' && c.status !== 'paid')
+            .reduce((acc, c) => acc + Math.max(0, (c.totalAmount || 0) - (c.paidAmount || 0)), 0);
+        const tshirtReceivable = (tshirtState.orders || [])
+            .filter(o => !o.deleted && o.status !== 'cancelado' && o.status !== 'borrador' && (o.balance || 0) > 0)
+            .reduce((acc, o) => acc + centsToHnl(o.balance), 0);
+        const totalReceivable = posReceivable + tshirtReceivable;
 
         // Feature 5: Real Profit Today (preserva YYYY-MM-DD en hora de Honduras sin desplazar -1 día)
         const expensesToday = (expenses || [])
-            .filter(e => getLocalDate(e.date) === today)
+            .filter(e => e.active !== false && getLocalDate(e.date) === today)
             .reduce((acc, e) => acc + (e.amount || 0), 0);
 
-        // Bruta profit today (Sale Revenue - Item Cost)
-        const profitBrutaToday = (sales || [])
+        const posProfitBrutaToday = (sales || [])
             .filter(s => getLocalDate(s.date) === today && s.status === 'active')
-            .reduce((acc, s) => {
-                const saleCost =
-                    typeof s.cost === 'number'
-                        ? s.cost
-                        : (s.items || []).reduce((sum, item) => sum + ((item.cost || 0) * (item.quantity || 0)), 0);
-                return acc + ((s.total || 0) - saleCost);
+            .reduce((acc, s) => acc + ((s.total || 0) - resolveSaleCost(s)), 0);
+
+        const tshirtProfitBrutaToday = (tshirtState.orders || [])
+            .filter(o => !o.deleted && o.status !== 'cancelado' && o.status !== 'borrador' && getLocalDate(o.createdAt) === today)
+            .reduce((acc, o) => {
+                const blankCostHnl = (o.items || []).reduce(
+                    (sum, it) => sum + centsToHnl(brandCostCentsMap.get(it.brandId) || 0) * (it.qty || 0),
+                    0
+                );
+                return acc + (centsToHnl(o.total) - blankCostHnl);
             }, 0);
 
         return {
             totalSalesToday,
-            netProfitToday: profitBrutaToday - expensesToday,
+            posSalesToday,
+            tshirtSalesToday,
+            netProfitToday: posProfitBrutaToday + tshirtProfitBrutaToday - expensesToday,
             expensesToday,
             lowStock,
+            tshirtLowColors,
             inventoryValue,
             totalReceivable,
+            posReceivable,
+            tshirtReceivable,
             activeProducts: products.length,
             lowStockConsumables,
             pendingOrders,
             designOrders,
             printingOrders,
             productionOrders,
-            readyOrders
+            readyOrders,
+            tshirtWorkshopOrders
         };
-    }, [products, sales, credits, consumables, expenses, today]);
+    }, [products, sales, credits, consumables, expenses, today, tshirtState, productCostMap, brandCostCentsMap]);
 
-    // Chart Data: Last 7 Days Sales Trend
+    // Chart Data: Last 7 Days Sales Trend (POS + Camisas 3D)
     const salesData = useMemo(() => {
         const nowMs = Date.now();
         const last7Days = Array.from({ length: 7 }, (_, i) => todayIsoHonduras(nowMs - i * 86400000)).reverse();
 
         return last7Days.map(dateStr => {
-            // Revenue breakdown for this specific day
             const initialDeposits = (sales || [])
                 .filter(s => getLocalDate(s.date) === dateStr && s.status === 'active')
                 .reduce((acc, s) => acc + (s.deposit || 0), 0);
@@ -179,30 +243,50 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
                 return acc + dayPayments;
             }, 0);
 
-            const totalRevenue = initialDeposits + balancePayments + creditPayments;
+            // Ingresos y costo de Camisas 3D de ese día
+            let tshirtDayRevenue = 0;
+            let tshirtDayCost = 0;
+            for (const o of tshirtState.orders || []) {
+                if (!o || o.deleted || o.status === 'cancelado' || o.status === 'borrador') continue;
+                const totalPaidCents = collectedCentsForOrder(o);
+                const anyO = o as any;
+                const balPaidAt = Number(anyO.balancePaidAt || 0);
+                const balPaidCents =
+                    balPaidAt > 0 ? Math.min(totalPaidCents, Math.max(0, Number(anyO.balancePaidAmount || 0))) : 0;
+                const initPaidCents = Math.max(0, totalPaidCents - balPaidCents);
+                const blankCostHnl = (o.items || []).reduce(
+                    (sum, it) => sum + centsToHnl(brandCostCentsMap.get(it.brandId) || 0) * (it.qty || 0),
+                    0
+                );
+                const totalHnl = centsToHnl(o.total);
+                if (getLocalDate(o.createdAt) === dateStr && initPaidCents > 0) {
+                    const rev = centsToHnl(initPaidCents);
+                    tshirtDayRevenue += rev;
+                    tshirtDayCost += totalHnl > 0 ? blankCostHnl * (rev / totalHnl) : 0;
+                }
+                if (balPaidAt > 0 && balPaidCents > 0 && getLocalDate(balPaidAt) === dateStr) {
+                    const rev = centsToHnl(balPaidCents);
+                    tshirtDayRevenue += rev;
+                    tshirtDayCost += totalHnl > 0 ? blankCostHnl * (rev / totalHnl) : 0;
+                }
+            }
 
-            // --- PROPORTIONAL PROFIT CALCULATION ---
-            // To calculate profit accurately on partial payments, we find the "Cost of Goods" 
-            // proportional to the amount collected today.
+            const totalRevenue = initialDeposits + balancePayments + creditPayments + tshirtDayRevenue;
 
-            // 1. Cost from newly created sales today (proportional to deposit/total)
             const salesCreatedToday = (sales || []).filter(s => getLocalDate(s.date) === dateStr && s.status === 'active');
             const proportionalCostNewSales = salesCreatedToday.reduce((acc, s) => {
-                const totalOrderCost = (s.items || []).reduce((sum, item) => sum + ((item.cost || 0) * item.quantity), 0);
+                const totalOrderCost = resolveSaleCost(s);
                 const paymentRatio = s.total > 0 ? (s.deposit || 0) / s.total : 1;
                 return acc + (totalOrderCost * paymentRatio);
             }, 0);
 
-            // 2. Cost from balances paid today
             const salesBalancedToday = (sales || []).filter(s => s.balancePaymentDate && getLocalDate(s.balancePaymentDate) === dateStr && s.status === 'active');
             const proportionalCostBalances = salesBalancedToday.reduce((acc, s) => {
-                const totalOrderCost = (s.items || []).reduce((sum, item) => sum + ((item.cost || 0) * item.quantity), 0);
+                const totalOrderCost = resolveSaleCost(s);
                 const paymentRatio = s.total > 0 ? (s.balancePaid || 0) / s.total : 0;
                 return acc + (totalOrderCost * paymentRatio);
             }, 0);
 
-            // 3. Cost from credit payments (proportional to payment/totalAmount)
-            // Note: We need to find the original sale to get the cost
             const creditPaymentsCost = (credits || []).reduce((acc, credit) => {
                 const dayAmount = (credit.payments || [])
                     .filter(p => getLocalDate(p.date) === dateStr)
@@ -210,17 +294,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
 
                 if (dayAmount <= 0) return acc;
 
-                // Find the original sale associated with this credit
                 const originalSale = sales.find(s => s.id === credit.saleId || s.folio === credit.saleId);
                 if (!originalSale) return acc;
-                const totalOrderCost = (originalSale.items || []).reduce((sum, item) => sum + ((item.cost || 0) * item.quantity), 0);
+                const totalOrderCost = resolveSaleCost(originalSale);
                 const paymentRatio = credit.totalAmount > 0 ? dayAmount / credit.totalAmount : 0;
                 return acc + (totalOrderCost * paymentRatio);
             }, 0);
 
-            const totalCost = proportionalCostNewSales + proportionalCostBalances + creditPaymentsCost;
+            const totalCost = proportionalCostNewSales + proportionalCostBalances + creditPaymentsCost + tshirtDayCost;
             const dayExpenses = (expenses || [])
-                .filter(e => getLocalDate(e.date) === dateStr)
+                .filter(e => e.active !== false && getLocalDate(e.date) === dateStr)
                 .reduce((acc, e) => acc + (e.amount || 0), 0);
 
             return {
@@ -232,7 +315,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
                 expenses: dayExpenses
             };
         });
-    }, [sales, credits, expenses, today]);
+    }, [sales, credits, expenses, today, tshirtState.orders, productCostMap, brandCostCentsMap]);
 
     // CRM Intelligence: Find upcoming special occasions based on anniversaries/birthdays from any year
     const crmInsights = useMemo(() => {
@@ -579,113 +662,115 @@ export const Dashboard: React.FC<DashboardProps> = ({ products, sales: rawSales,
                 </div>
             )}
 
-            {/* BENTO GRID LAYOUT */}
-            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {/* BENTO GRID LAYOUT (Moderno + Unificado POS & Camisas 3D) */}
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
 
-                {/* 1. Ventas Hoy (Medium Card) */}
-                <div className="bg-gradient-to-br from-indigo-600 to-blue-600 rounded-2xl p-6 text-white shadow-lg relative overflow-hidden group">
-                    <div className="absolute right-0 top-0 w-32 h-32 bg-white/10 rounded-full blur-3xl -mr-10 -mt-10 group-hover:bg-white/20 transition-all"></div>
+                {/* 1. Ventas Hoy */}
+                <div className="col-span-2 sm:col-span-1 bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 rounded-[24px] p-5 text-white shadow-sm ring-1 ring-slate-900/10 relative overflow-hidden group">
+                    <div className="absolute right-0 top-0 w-28 h-28 bg-indigo-400/20 rounded-full blur-2xl -mr-8 -mt-8"></div>
                     <div className="relative z-10">
-                        <p className="text-blue-100 font-medium mb-1">Ventas Totales (Hoy)</p>
-                        <h2 className="text-3xl font-black mb-2">L {stats.totalSalesToday.toLocaleString('en-US', { minimumFractionDigits: 2 })}</h2>
-                        <div className="flex gap-2 text-[10px] font-bold bg-white/10 w-fit px-3 py-1 rounded-full">
-                            <i className="fas fa-chart-line"></i> Ingresos del Turno
+                        <p className="text-slate-300 font-semibold text-xs mb-1">Ventas Cobradas (Hoy)</p>
+                        <h2 className="text-2xl sm:text-3xl font-black tracking-tight mb-2.5">L {stats.totalSalesToday.toLocaleString('en-US', { minimumFractionDigits: 2 })}</h2>
+                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                            <span className="bg-white/12 px-2.5 py-0.5 rounded-full">Regalos L {stats.posSalesToday.toFixed(0)}</span>
+                            <span className="bg-sky-400/20 text-sky-200 px-2.5 py-0.5 rounded-full">3D L {stats.tshirtSalesToday.toFixed(0)}</span>
                         </div>
                     </div>
                 </div>
 
-                {/* 1.1 Utilidad Hoy (Medium Card) */}
-                <div className="bg-gradient-to-br from-green-600 to-emerald-600 rounded-2xl p-6 text-white shadow-lg relative overflow-hidden group">
-                    <div className="absolute right-0 top-0 w-32 h-32 bg-white/10 rounded-full blur-3xl -mr-10 -mt-10 group-hover:bg-white/20 transition-all"></div>
+                {/* 1.1 Utilidad Neta Real Hoy */}
+                <div className="col-span-2 sm:col-span-1 bg-gradient-to-br from-emerald-600 to-teal-700 rounded-[24px] p-5 text-white shadow-sm ring-1 ring-emerald-700/10 relative overflow-hidden group">
+                    <div className="absolute right-0 top-0 w-28 h-28 bg-white/15 rounded-full blur-2xl -mr-8 -mt-8"></div>
                     <div className="relative z-10">
-                        <p className="text-emerald-100 font-medium mb-1 text-xs">Utilidad Neta Real (Hoy)</p>
-                        <h2 className="text-3xl font-black mb-2">L {stats.netProfitToday.toLocaleString('en-US', { minimumFractionDigits: 2 })}</h2>
-                        <div className="flex gap-2 text-[10px] font-bold bg-white/10 w-fit px-3 py-1 rounded-full uppercase tracking-tighter">
-                            <i className="fas fa-money-bill-trend-up"></i> Rentabilidad Neta
+                        <p className="text-emerald-100 font-semibold text-xs mb-1">Utilidad Neta Real (Hoy)</p>
+                        <h2 className="text-2xl sm:text-3xl font-black tracking-tight mb-2.5">L {stats.netProfitToday.toLocaleString('en-US', { minimumFractionDigits: 2 })}</h2>
+                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                            <span className="bg-white/15 px-2.5 py-0.5 rounded-full">
+                                <i className="fas fa-arrow-trend-up mr-1"></i>Costos y gastos descontados
+                            </span>
                         </div>
                     </div>
                 </div>
 
-                {/* 2. Order Status Summary */}
-                <div className="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm flex flex-col justify-between cursor-pointer hover:border-primary/30 transition-colors" onClick={() => onNavigate && onNavigate('orders')}>
+                {/* 2. Pedidos Activos + Taller 3D */}
+                <div className="bg-white rounded-[24px] p-4 sm:p-5 ring-1 ring-slate-900/[0.06] shadow-sm flex flex-col justify-between cursor-pointer hover:ring-slate-900/20 transition" onClick={() => onNavigate && onNavigate('orders')}>
                     <div className="flex items-center justify-between mb-2">
-                        <h3 className="font-bold text-gray-700">Pedidos Activos</h3>
-                        <div className="w-8 h-8 bg-orange-100 text-orange-600 rounded-lg flex items-center justify-center"><i className="fas fa-tasks"></i></div>
+                        <h3 className="font-extrabold text-slate-800 text-xs sm:text-sm">Pedidos y Taller</h3>
+                        <div className="w-8 h-8 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center"><i className="fas fa-tasks text-xs"></i></div>
                     </div>
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-2">
-                        <div className="flex justify-between items-center text-[10px]">
-                            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-1.5 h-1.5 rounded-full bg-yellow-400"></span>Pendiente</span>
-                            <span className="font-bold">{stats.pendingOrders}</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5">
+                        <div className="flex justify-between items-center text-[11px]">
+                            <span className="flex items-center gap-1.5 text-slate-600"><span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>Taller 3D</span>
+                            <span className="font-black text-indigo-600">{stats.tshirtWorkshopOrders}</span>
                         </div>
-                        <div className="flex justify-between items-center text-[10px]">
-                            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-1.5 h-1.5 rounded-full bg-pink-400"></span>Diseño</span>
-                            <span className="font-bold">{stats.designOrders}</span>
+                        <div className="flex justify-between items-center text-[11px]">
+                            <span className="flex items-center gap-1.5 text-slate-600"><span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>Pendiente</span>
+                            <span className="font-bold text-slate-800">{stats.pendingOrders}</span>
                         </div>
-                        <div className="flex justify-between items-center text-[10px]">
-                            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-1.5 h-1.5 rounded-full bg-purple-400"></span>Impresión</span>
-                            <span className="font-bold">{stats.printingOrders}</span>
+                        <div className="flex justify-between items-center text-[11px]">
+                            <span className="flex items-center gap-1.5 text-slate-600"><span className="w-1.5 h-1.5 rounded-full bg-purple-400"></span>Impresión</span>
+                            <span className="font-bold text-slate-800">{stats.printingOrders + stats.designOrders}</span>
                         </div>
-                        <div className="flex justify-between items-center text-[10px]">
-                            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-1.5 h-1.5 rounded-full bg-blue-400"></span>Taller</span>
-                            <span className="font-bold">{stats.productionOrders}</span>
-                        </div>
-                        <div className="flex justify-between items-center text-[10px]">
-                            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-1.5 h-1.5 rounded-full bg-green-400"></span>Listos</span>
-                            <span className="font-bold">{stats.readyOrders}</span>
+                        <div className="flex justify-between items-center text-[11px]">
+                            <span className="flex items-center gap-1.5 text-slate-600"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>Listos</span>
+                            <span className="font-bold text-slate-800">{stats.readyOrders}</span>
                         </div>
                     </div>
                 </div>
 
-                {/* 3. Accounts Receivable (Money on the street) */}
-                <div className="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm cursor-pointer hover:border-red-300 transition-colors" onClick={() => onNavigate && onNavigate('credits')}>
-                    <div className="flex items-center justify-between mb-4">
-                        <h3 className="font-bold text-gray-700">Cuentas x Cobrar</h3>
-                        <div className="w-8 h-8 bg-red-100 text-red-600 rounded-lg flex items-center justify-center"><i className="fas fa-hand-holding-usd"></i></div>
+                {/* 3. Cuentas por Cobrar (Créditos POS + Saldos 3D) */}
+                <div className="bg-white rounded-[24px] p-4 sm:p-5 ring-1 ring-slate-900/[0.06] shadow-sm cursor-pointer hover:ring-rose-300 transition flex flex-col justify-between" onClick={() => onNavigate && onNavigate('credits')}>
+                    <div className="flex items-center justify-between mb-2">
+                        <h3 className="font-extrabold text-slate-800 text-xs sm:text-sm">Por Cobrar</h3>
+                        <div className="w-8 h-8 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center"><i className="fas fa-hand-holding-usd text-xs"></i></div>
                     </div>
                     <div>
-                        <p className="text-2xl font-black text-gray-800">L {stats.totalReceivable.toLocaleString('en-US', { maximumFractionDigits: 0 })}</p>
-                        <p className="text-xs text-gray-400 mt-1">Crédito pendiente de clientes</p>
-                        <div className="w-full bg-gray-100 h-1.5 rounded-full mt-3 overflow-hidden">
-                            <div className="bg-red-500 h-full rounded-full" style={{ width: '45%' }}></div>
-                        </div>
+                        <p className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">L {stats.totalReceivable.toLocaleString('en-US', { maximumFractionDigits: 0 })}</p>
+                        <p className="text-[10px] font-semibold text-slate-400 mt-1">
+                            Créd. L {stats.posReceivable.toFixed(0)} · 3D L {stats.tshirtReceivable.toFixed(0)}
+                        </p>
                     </div>
                 </div>
 
                 {/* 4. Chart Section */}
-                <div className="md:col-span-2 lg:col-span-3 bg-white rounded-2xl p-6 border border-gray-100 shadow-sm h-[320px]">
-                    <h3 className="font-bold text-gray-800 mb-4">Tendencia de Ventas (7 Días)</h3>
-                    <div className="w-full h-[240px]" style={{ height: 240, minHeight: 240 }}>
+                <div className="col-span-2 md:col-span-2 lg:col-span-3 bg-white rounded-[24px] p-5 ring-1 ring-slate-900/[0.06] shadow-sm h-[300px] sm:h-[320px]">
+                    <div className="flex items-center justify-between mb-3">
+                        <h3 className="font-extrabold text-slate-900 text-sm">Tendencia de Ventas (7 Días · POS + 3D)</h3>
+                    </div>
+                    <div className="w-full h-[220px] sm:h-[240px]" style={{ height: 230, minHeight: 220 }}>
                         <ResponsiveContainer width="100%" height="100%">
                             <AreaChart data={salesData}>
                                 <defs>
                                     <linearGradient id="colorTotal" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.3} />
-                                        <stop offset="95%" stopColor="#4F46E5" stopOpacity={0} />
+                                        <stop offset="5%" stopColor="#0F172A" stopOpacity={0.22} />
+                                        <stop offset="95%" stopColor="#0F172A" stopOpacity={0} />
                                     </linearGradient>
                                 </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#9CA3AF' }} dy={10} />
-                                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#9CA3AF' }} />
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#94A3B8' }} dy={8} />
+                                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#94A3B8' }} />
                                 <Tooltip content={<CustomTooltip />} />
-                                <Area type="monotone" dataKey="total" stroke="#4F46E5" strokeWidth={3} fillOpacity={1} fill="url(#colorTotal)" />
+                                <Area type="monotone" dataKey="total" stroke="#0F172A" strokeWidth={2.5} fillOpacity={1} fill="url(#colorTotal)" />
                             </AreaChart>
                         </ResponsiveContainer>
                     </div>
                 </div>
 
                 {/* 5. Inventory & Activity Column */}
-                <div className="lg:col-span-1 space-y-4">
+                <div className="col-span-2 md:col-span-1 space-y-3 sm:space-y-4">
                     {/* Inventory Status - Clickable for Low Stock */}
-                    <div className="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm transition-all hover:border-orange-300 cursor-pointer" onClick={() => onNavigate && onNavigate('products', { filter: 'lowStock' })}>
-                        <h3 className="font-bold text-gray-700 mb-3 text-sm uppercase">Salud de Inventario</h3>
-                        <div className="flex items-center gap-4 mb-3">
-                            <div className="flex-1">
-                                <p className="text-xs text-gray-500">Valor Total (Costo)</p>
-                                <p className="font-bold text-gray-800">L {stats.inventoryValue.toLocaleString('en-US', { maximumFractionDigits: 0 })}</p>
+                    <div className="bg-white rounded-[24px] p-5 ring-1 ring-slate-900/[0.06] shadow-sm transition hover:ring-amber-300 cursor-pointer" onClick={() => onNavigate && onNavigate('products', { tab: stats.tshirtLowColors > 0 && stats.lowStock === 0 ? 'tshirt' : 'pos', filter: 'lowStock' })}>
+                        <h3 className="font-extrabold text-slate-700 mb-3 text-xs uppercase tracking-wider">Salud de Inventario</h3>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <p className="text-[11px] text-slate-400 font-semibold">Valor (Costo)</p>
+                                <p className="font-black text-slate-900 text-sm">L {stats.inventoryValue.toLocaleString('en-US', { maximumFractionDigits: 0 })}</p>
                             </div>
-                            <div className="flex-1 text-right">
-                                <p className="text-xs text-gray-500">Stock Bajo (Productos)</p>
-                                <p className={`font-bold ${stats.lowStock > 0 ? 'text-red-500' : 'text-green-500'}`}>{stats.lowStock} items</p>
+                            <div className="text-right">
+                                <p className="text-[11px] text-slate-400 font-semibold">Stock Bajo</p>
+                                <p className={`font-black text-sm ${stats.lowStock + stats.tshirtLowColors > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                    {stats.lowStock} POS · {stats.tshirtLowColors} 3D
+                                </p>
                             </div>
                         </div>
                     </div>

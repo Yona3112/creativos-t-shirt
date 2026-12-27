@@ -145,7 +145,7 @@ const ALLOWED_FIELDS: Record<string, string[]> = {
     'thanksMessage', 'warrantyPolicy', 'returnPolicy', 'barcodeWidth',
     'barcodeHeight', 'showLogoOnBarcode', 'barcodeLogoSize', 'legalOwnerName',
     'legalCity', 'darkMode', 'enableBeep', 'currentSeason', 'deviceId',
-    'boxfulSandbox', 'updatedAt'
+    'boxfulSandbox', 'sarDfeConfig', 'updatedAt'
   ],
   pos_settings_private: PRIVATE_SETTINGS_FIELDS,
   pos_counters: ['id', 'value', 'prefix', 'updatedAt', 'updatedBy']
