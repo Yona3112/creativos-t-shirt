@@ -674,7 +674,9 @@ export const Orders: React.FC<OrdersProps> = ({ sales: allSales, customers, cate
                     const message = `¡Hola ${customer.name}! 👋\nLe informamos que su pedido *${selectedOrder.folio}* está ${statusLabels[editForm.status]}.\n\nGracias por su preferencia en *Creativos Gift*. ✨`;
 
                     if (window.confirm(`¿Desea notificar al cliente vía WhatsApp sobre el estado "${editForm.status}"?`)) {
-                        const win = window.open(`https://wa.me/504${customer.phone.replace(/\D/g, '')}?text=${encodeURIComponent(message)}`, '_blank');
+                        const rawDigits = customer.phone.replace(/\D/g, '');
+                        const waPhone = rawDigits.length === 8 ? `504${rawDigits}` : rawDigits;
+                        const win = window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
                         if (win) win.focus();
                     }
                 }
@@ -725,7 +727,9 @@ export const Orders: React.FC<OrdersProps> = ({ sales: allSales, customers, cate
                         const message = `¡Hola ${customer.name}! 👋\nLe informamos que su pedido *${order.folio}* está ${statusLabels[nextStatus]}.\n\nGracias por su preferencia en *Creativos Gift*. ✨`;
 
                         if (window.confirm(`¿Desea notificar al cliente vía WhatsApp?`)) {
-                            const win = window.open(`https://wa.me/504${customer.phone.replace(/\D/g, '')}?text=${encodeURIComponent(message)}`, '_blank');
+                            const rawDigits = customer.phone.replace(/\D/g, '');
+                            const waPhone = rawDigits.length === 8 ? `504${rawDigits}` : rawDigits;
+                            const win = window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
                             if (win) win.focus();
                         }
                     }

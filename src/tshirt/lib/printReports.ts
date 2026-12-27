@@ -524,6 +524,114 @@ export function lookupOrderDesignThumb(
   return null;
 }
 
+const SHIRT_SIZE_ORDER = ['2XS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', 'XXL', '3XL', 'XXXL', '4XL'];
+
+export function compareShirtSize(a: string, b: string): number {
+  const ia = SHIRT_SIZE_ORDER.indexOf((a || '').trim().toUpperCase());
+  const ib = SHIRT_SIZE_ORDER.indexOf((b || '').trim().toUpperCase());
+  const ra = ia >= 0 ? ia : 999;
+  const rb = ib >= 0 ? ib : 999;
+  return ra - rb || (a || '').localeCompare(b || '');
+}
+
+const EXPLICIT_PLAIN_RE = /^(camisa\s+lisa|lisa|sin\s+dise[ñn]o|sin\s+estampado)$/i;
+
+function isExplicitPlainLabel(name?: string | null): boolean {
+  return EXPLICIT_PLAIN_RE.test((name || '').trim());
+}
+
+function itemHasOwnDesign(it: Order['items'][number]): boolean {
+  return Boolean(
+    it.photoId ||
+      it.photoUrl ||
+      it.designId ||
+      it.designCode ||
+      (it.designName && !isExplicitPlainLabel(it.designName))
+  );
+}
+
+export interface ResolvedItemDesign {
+  hasPrint: boolean;
+  photoId: string | null;
+  photoUrl: string | null;
+  designId: string | null;
+  designCode: string | null;
+  designName: string | null;
+  orderPhotoId: string | null;
+  placement: Order['placement'] | null;
+  designLabel: string;
+}
+
+/**
+ * Resuelve el diseño efectivo de una prenda dentro de un pedido evitando contaminar
+ * camisas lisas en pedidos mixtos con el diseño de otra prenda del mismo pedido.
+ */
+export function resolveOrderItemDesign(
+  order: Pick<Order, 'items' | 'photoId' | 'designId' | 'designCode' | 'designName' | 'placement' | 'workType'>,
+  item: Order['items'][number]
+): ResolvedItemDesign {
+  const plain: ResolvedItemDesign = {
+    hasPrint: false,
+    photoId: null,
+    photoUrl: null,
+    designId: null,
+    designCode: null,
+    designName: null,
+    orderPhotoId: null,
+    placement: null,
+    designLabel: 'Camisa Lisa (Sin estampado)'
+  };
+
+  if (itemHasOwnDesign(item)) {
+    const matchesOrderDesign =
+      (!item.designId || !order.designId || item.designId === order.designId) &&
+      (!item.designName || !order.designName || item.designName === order.designName);
+    const label = item.designName
+      ? `${item.designCode ? `[${item.designCode}] ` : ''}${item.designName}`
+      : 'Diseño Personalizado';
+    return {
+      hasPrint: true,
+      photoId: item.photoId || null,
+      photoUrl: item.photoUrl || null,
+      designId: item.designId || null,
+      designCode: item.designCode || null,
+      designName: item.designName || null,
+      orderPhotoId: !item.photoId && !item.photoUrl && matchesOrderDesign ? order.photoId || null : null,
+      placement: item.placement || order.placement || 'center',
+      designLabel: label
+    };
+  }
+
+  if (isExplicitPlainLabel(item.designName)) return plain;
+
+  const anyItemHasDesign = (order.items || []).some(itemHasOwnDesign);
+  const orderWorkIsPlain = (order.workType || '').toLowerCase().includes('lisa');
+  if (anyItemHasDesign || orderWorkIsPlain) return plain;
+
+  const orderHasDesign = Boolean(
+    order.photoId ||
+      order.designId ||
+      order.designCode ||
+      (order.designName && !isExplicitPlainLabel(order.designName))
+  );
+  if (!orderHasDesign) return plain;
+
+  const label = order.designName
+    ? `${order.designCode ? `[${order.designCode}] ` : ''}${order.designName}`
+    : 'Diseño Personalizado';
+  return {
+    hasPrint: true,
+    photoId: order.photoId || null,
+    photoUrl: null,
+    designId: order.designId || null,
+    designCode: order.designCode || null,
+    designName: order.designName || null,
+    orderPhotoId: order.photoId || null,
+    placement: item.placement || order.placement || 'center',
+    designLabel: label
+  };
+}
+
 /**
  * Imprime los Pedidos del Día (o lista filtrada) en diseño minimalista estilo Apple,
  * mostrando miniatura de cada diseño sobre el color de camisa para que Taller entienda al instante.
@@ -566,34 +674,28 @@ export function printDailyOrdersReport(
       totalRevenue += o.total;
       totalPaid += o.deposit;
       totalPending += o.balance;
-      const fallbackOrderDesign = o.designName
-        ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
-        : o.photoId
-        ? 'Diseño Personalizado'
-        : 'Camisa Lisa';
 
       for (const it of o.items) {
         totalUnits += it.qty;
-        const itemDesign = it.designName
-          ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-          : fallbackOrderDesign;
-        const itemPlace = it.placement || o.placement;
-        const placementLabel =
-          it.designName || it.photoId || o.photoId
-            ? itemPlace === 'back'
-              ? 'Espalda'
-              : itemPlace === 'pocket'
-              ? 'Bolsillo'
-              : 'Frente'
-            : 'Lisa';
-        const thumbSrc = lookupPhotoSrc({
-          photoId: it.photoId,
-          photoUrl: it.photoUrl,
-          designId: it.designId || o.designId,
-          designCode: it.designCode || o.designCode,
-          designName: it.designName || o.designName,
-          orderPhotoId: it.designName || it.photoId ? o.photoId : null
-        });
+        const resolved = resolveOrderItemDesign(o, it);
+        const itemDesign = resolved.hasPrint ? resolved.designLabel : 'Camisa Lisa';
+        const placementLabel = resolved.hasPrint
+          ? resolved.placement === 'back'
+            ? 'Espalda'
+            : resolved.placement === 'pocket'
+            ? 'Bolsillo'
+            : 'Frente'
+          : 'Lisa';
+        const thumbSrc = resolved.hasPrint
+          ? lookupPhotoSrc({
+              photoId: resolved.photoId,
+              photoUrl: resolved.photoUrl,
+              designId: resolved.designId,
+              designCode: resolved.designCode,
+              designName: resolved.designName,
+              orderPhotoId: resolved.orderPhotoId
+            })
+          : null;
 
         const pKey = `${it.brandName}|${it.colorName}|${it.size}|${itemDesign}|${placementLabel}`;
         const prev = pickingMap.get(pKey);
@@ -607,7 +709,7 @@ export function printDailyOrdersReport(
             colorHex: it.colorHex,
             size: it.size,
             designLabel: itemDesign,
-            workType: o.workType,
+            workType: resolved.hasPrint ? o.workType : 'Camisa Lisa',
             placementLabel,
             thumbSrc,
             qty: it.qty
@@ -620,40 +722,30 @@ export function printDailyOrdersReport(
       (a, b) =>
         a.brandName.localeCompare(b.brandName) ||
         a.colorName.localeCompare(b.colorName) ||
-        a.size.localeCompare(b.size)
+        compareShirtSize(a.size, b.size)
     );
 
     const ordersCardsHtml = activeOrders.map((o) => {
       const isPaid = o.balance <= 0;
       const isPendingStore = o.balance > 0 && o.deposit <= 0;
 
-      const orderFallbackImg = lookupPhotoSrc({
-        photoId: o.photoId,
-        designId: o.designId,
-        designCode: o.designCode,
-        designName: o.designName
-      });
-
       const itemsHtml = o.items
         .map((it) => {
-          const itemImg = lookupPhotoSrc({
-            photoId: it.photoId,
-            photoUrl: it.photoUrl,
-            designId: it.designId || o.designId,
-            designCode: it.designCode || o.designCode,
-            designName: it.designName || o.designName,
-            orderPhotoId: o.photoId
-          }) || (o.photoId || o.designName ? orderFallbackImg : null);
+          const resolved = resolveOrderItemDesign(o, it);
+          const itemImg = resolved.hasPrint
+            ? lookupPhotoSrc({
+                photoId: resolved.photoId,
+                photoUrl: resolved.photoUrl,
+                designId: resolved.designId,
+                designCode: resolved.designCode,
+                designName: resolved.designName,
+                orderPhotoId: resolved.orderPhotoId
+              })
+            : null;
 
-          const hasPrint = Boolean(it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId);
-          const itemDesignLabel = it.designName
-            ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-            : hasPrint
-            ? o.designName
-              ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
-              : 'Diseño Personalizado'
-            : 'Camisa Lisa (Sin estampado)';
-          const rawPlace = it.placement || o.placement;
+          const hasPrint = resolved.hasPrint;
+          const itemDesignLabel = resolved.designLabel;
+          const rawPlace = resolved.placement;
           const placeLabel = hasPrint
             ? rawPlace === 'back'
               ? 'Espalda'

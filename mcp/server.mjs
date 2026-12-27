@@ -70,8 +70,11 @@ function extractRequestToken(req, urlObj) {
   }
   const hdr = req.headers['x-mcp-token'] || req.headers['x-api-key'];
   if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
-  const q = urlObj.searchParams.get('token');
-  return q ? q.trim() : '';
+  if (process.env.MCP_ALLOW_QUERY_TOKEN === '1') {
+    const q = urlObj.searchParams.get('token');
+    return q ? q.trim() : '';
+  }
+  return '';
 }
 
 /* --------------------- Autenticación Firestore REST --------------------- */
@@ -309,6 +312,12 @@ function toAscii(s) {
 
 function computeShirtStock(state) {
   const stock = new Map();
+  if (state?.snapshotBalances && typeof state.snapshotBalances === 'object') {
+    for (const [k, v] of Object.entries(state.snapshotBalances)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n !== 0) stock.set(k, n);
+    }
+  }
   for (const m of state.movements || []) {
     if (!m || m.deleted) continue;
     stock.set(m.key, (stock.get(m.key) || 0) + (Number(m.delta) || 0));
@@ -316,18 +325,26 @@ function computeShirtStock(state) {
   return stock;
 }
 
+function escZpl(s) {
+  return toAscii(s).replace(/[\^~]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function escTspl(s) {
+  return toAscii(s).replace(/"/g, "'").replace(/\\/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function buildLabelZpl(d) {
-  const bc = toAscii(d.trackingNumber || d.folio).replace(/["\\^~]/g, '').slice(0, 28) || '00011001';
+  const bc = escZpl(d.trackingNumber || d.folio).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 28) || '00011001';
   const cod =
     d.balance > 0.009
       ? `^FO24,980^GB764,150,150^FS\n^FO44,1004^FR^A0N,30,30^FDCOBRAR AL ENTREGAR (COD):^FS\n^FO44,1048^FR^A0N,62,62^FDL ${d.balance.toFixed(2)}^FS`
       : `^FO24,980^GB764,125,6^FS\n^FO48,1022^A0N,48,48^FDPAGADO 100% - NO COBRAR^FS`;
-  return `^XA\n^CI28\n^PW812\n^LL1218\n^FO0,0^GB812,126,126^FS\n^FO28,24^FR^A0N,42,42^FD${toAscii(d.storeName).slice(0, 26)}^FS\n^FO540,28^FR^A0N,36,36^FD${toAscii(d.folio)}^FS\n^FO24,160^A0N,44,44^FD${toAscii(d.recipientName).slice(0, 28)}^FS\n^FO24,220^A0N,30,30^FDTEL: ${toAscii(d.recipientPhone || 'N/D')}^FS\n^FO24,264^A0N,26,26^FD${toAscii(d.recipientAddress).slice(0, 44)}^FS\n^FO24,380^A0N,34,34^FD${toAscii(d.carrier)} | ${toAscii(d.trackingNumber || d.folio)}^FS\n^FO60,460^BY3,2,130^BCN,130,Y,N,N^FD${bc}^FS\n^FO24,650^A0N,28,28^FDUNIDADES: ${d.totalUnits} | TOTAL: L ${d.total.toFixed(2)}^FS\n${cod}\n^PQ1\n^XZ`;
+  return `^XA\n^CI28\n^PW812\n^LL1218\n^FO0,0^GB812,126,126^FS\n^FO28,24^FR^A0N,42,42^FD${escZpl(d.storeName).slice(0, 26)}^FS\n^FO540,28^FR^A0N,36,36^FD${escZpl(d.folio)}^FS\n^FO24,160^A0N,44,44^FD${escZpl(d.recipientName).slice(0, 28)}^FS\n^FO24,220^A0N,30,30^FDTEL: ${escZpl(d.recipientPhone || 'N/D')}^FS\n^FO24,264^A0N,26,26^FD${escZpl(d.recipientAddress).slice(0, 44)}^FS\n^FO24,380^A0N,34,34^FD${escZpl(d.carrier)} | ${escZpl(d.trackingNumber || d.folio)}^FS\n^FO60,460^BY3,2,130^BCN,130,Y,N,N^FD${bc}^FS\n^FO24,650^A0N,28,28^FDUNIDADES: ${d.totalUnits} | TOTAL: L ${d.total.toFixed(2)}^FS\n${cod}\n^PQ1\n^XZ`;
 }
 
 function buildLabelTspl(d) {
-  const esc = (s) => toAscii(s).replace(/"/g, "'");
-  const bc = esc(d.trackingNumber || d.folio).slice(0, 28) || '00011001';
+  const esc = escTspl;
+  const bc = esc(d.trackingNumber || d.folio).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 28) || '00011001';
   const lines = [
     'SIZE 100 mm, 150 mm',
     'GAP 3 mm, 0 mm',
@@ -615,8 +632,11 @@ export async function executeTool(name, args = {}) {
   if (name === 'adjust_pos_stock') {
     const productId = String(args.productId || '').trim();
     const delta = Number(args.delta);
-    if (!productId || !Number.isFinite(delta) || delta === 0) {
-      throw new Error('productId y delta distinto de 0 son requeridos');
+    if (!productId || !/^[A-Za-z0-9_-]{1,128}$/.test(productId)) {
+      throw new Error('productId inválido (solo letras, números, guiones y guion bajo)');
+    }
+    if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 100000) {
+      throw new Error('delta debe ser un número finito distinto de 0');
     }
     const prod = await fsGetDoc(`pos_products/${productId}`);
     if (!prod) throw new Error(`Producto POS no encontrado: ${productId}`);
@@ -750,12 +770,27 @@ export async function handleJsonRpc(msg) {
 
 /* --------------------- Transporte HTTP + SSE + Stdio -------------------- */
 
+const ALLOWED_ORIGINS = new Set(
+  (
+    process.env.MCP_ALLOWED_ORIGINS ||
+    'https://creativos-t-shirt.web.app,https://creativos-t-shirt.firebaseapp.com,http://localhost:5173,http://127.0.0.1:5173'
+  )
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
+const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
+
 function startHttpServer(port, expectedToken) {
   const sseClients = new Map();
 
   const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const origin = String(req.headers.origin || '').trim();
+    if (origin && ALLOWED_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-MCP-Token, X-API-Key');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
@@ -793,7 +828,16 @@ function startHttpServer(port, expectedToken) {
 
     if ((urlObj.pathname === '/mcp' || urlObj.pathname === '/messages') && req.method === 'POST') {
       const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
+      let totalBytes = 0;
+      for await (const chunk of req) {
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_BODY_BYTES) {
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Payload too large (max 1 MiB)' }));
+          return;
+        }
+        chunks.push(chunk);
+      }
       let body;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -850,7 +894,10 @@ function startStdioServer() {
 
 /* ------------------------------- CLI Entry ------------------------------ */
 
-const isDirectCli = process.argv[1] && path.basename(process.argv[1]) === path.basename(__filename);
+const isDirectCli =
+  Boolean(process.argv[1]) &&
+  path.basename(process.argv[1]) === 'server.mjs' &&
+  path.basename(__filename) === 'server.mjs';
 if (isDirectCli) {
   const argv = process.argv.slice(2);
   if (argv.includes('--print-token')) {

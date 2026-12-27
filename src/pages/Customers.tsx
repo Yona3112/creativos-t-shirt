@@ -123,10 +123,15 @@ export const Customers: React.FC<CustomersProps> = ({ customers, onUpdate, user,
     setCustomerCredits(credits);
   };
 
-  const openWhatsApp = (phone: string, name: string) => {
-    const cleanPhone = phone.replace(/\D/g, '');
-    const message = `Hola ${name}, le saludamos de ${settings?.name || 'Creativos Gift'}.`;
-    window.open(`https://wa.me/504${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
+  const openWhatsApp = (phone: string, name: string, customMessage?: string) => {
+    const digits = (phone || '').replace(/\D/g, '');
+    if (!digits) {
+      showToast('Este cliente no tiene teléfono registrado.', 'warning');
+      return;
+    }
+    const targetPhone = digits.length === 8 ? `504${digits}` : digits;
+    const message = customMessage ?? `Hola ${name}, le saludamos de ${settings?.name || 'Creativos Gift'}.`;
+    window.open(`https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
   };
 
   const filteredCustomers = useMemo(() => {
@@ -465,10 +470,7 @@ export const Customers: React.FC<CustomersProps> = ({ customers, onUpdate, user,
                           className="text-[10px] h-8 bg-indigo-50 text-indigo-600 border-none font-black hover:bg-indigo-600 hover:text-white"
                           onClick={() => {
                             const message = `Hola ${selectedCustomer.name}! 👋 En Creativos Gift recordamos que pronto celebras un(a) *${sale.eventOccasion}*. ¿Te gustaría ver opciones de regalos personalizados? ✨`;
-                            openWhatsApp(selectedCustomer.phone, selectedCustomer.name);
-                            // Note: openWhatsApp doesn't accept a custom message currently but we could enhance it
-                            const cleanPhone = selectedCustomer.phone.replace(/\D/g, '');
-                            window.open(`https://wa.me/504${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
+                            openWhatsApp(selectedCustomer.phone, selectedCustomer.name, message);
                           }}
                         >
                           Saludar
@@ -561,7 +563,7 @@ export const Customers: React.FC<CustomersProps> = ({ customers, onUpdate, user,
                     variant="success"
                     onClick={() => {
                       const msg = campaignMessage.replace('[Nombre]', recipient.name.split(' ')[0]);
-                      window.open(`https://wa.me/504${recipient.phone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`, '_blank');
+                      openWhatsApp(recipient.phone, recipient.name, msg);
                     }}
                     icon="whatsapp"
                   > Enviar</Button>

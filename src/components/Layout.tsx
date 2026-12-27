@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { User, Branch, CompanySettings } from '../types';
-import { WhatsAppButton, Modal } from './UIComponents';
+import { Modal } from './UIComponents';
 import { canAccessPage, getVisibleMenuGroups, MENU_GROUPS, MENU_ITEMS } from '../lib/permissions';
 export { MENU_GROUPS, MENU_ITEMS };
 
@@ -243,7 +243,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div
-      className="h-[100dvh] flex bg-surface font-sans overflow-hidden"
+      className="h-[100dvh] flex bg-[#F5F7FB] font-sans overflow-hidden"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -251,7 +251,7 @@ export const Layout: React.FC<LayoutProps> = ({
     >
       {sidebarOpen && (
         <div
-          className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-40 lg:hidden"
+          className="fixed inset-0 bg-slate-950/45 backdrop-blur-sm z-40 lg:hidden transition-opacity"
           onClick={() => setSidebarOpen(false)}
         />
       )}
@@ -264,7 +264,7 @@ export const Layout: React.FC<LayoutProps> = ({
           } ${
             swipeHint.progress >= 0.95
               ? 'bg-slate-900 text-white scale-105'
-              : 'bg-white/95 text-slate-800 border border-slate-200'
+              : 'bg-white/95 text-slate-800 ring-1 ring-slate-900/10'
           }`}
           style={{
             opacity: Math.max(0.35, swipeHint.progress)
@@ -276,7 +276,7 @@ export const Layout: React.FC<LayoutProps> = ({
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-72 lg:w-64 bg-white border-r border-gray-200 transition-transform duration-300 transform ${
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-[284px] lg:w-64 bg-white/95 backdrop-blur-xl border-r border-slate-200/70 rounded-r-3xl lg:rounded-none shadow-2xl lg:shadow-none transition-transform duration-300 ease-out transform ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0 flex flex-col shrink-0 font-sans`}
         style={{
@@ -284,103 +284,110 @@ export const Layout: React.FC<LayoutProps> = ({
           paddingBottom: 'env(safe-area-inset-bottom)'
         }}
       >
-        <div className="h-20 flex flex-col items-center justify-center px-5 border-b border-gray-100 shrink-0 bg-gradient-to-b from-primary/5 to-transparent relative">
+        <div className="h-[76px] flex flex-col items-center justify-center px-5 border-b border-slate-100 shrink-0 relative">
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             aria-label="Cerrar menú"
-            className="lg:hidden absolute right-3 top-3 w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center hover:bg-slate-200"
+            className="lg:hidden absolute right-3.5 top-3.5 w-8 h-8 rounded-full bg-slate-100/90 text-slate-500 flex items-center justify-center hover:bg-slate-200 hover:text-slate-900 transition"
           >
             <i className="fas fa-times text-xs" />
           </button>
-          <div className="flex items-center gap-3 w-full pr-6 lg:pr-0">
+          <div className="flex items-center gap-3 w-full pr-7 lg:pr-0">
             <button
               type="button"
               onClick={() => setShowLogoModal(true)}
-              className="w-11 h-11 rounded-2xl bg-white flex items-center justify-center shadow-lg shadow-primary/10 shrink-0 p-1.5 hover:scale-105 transition-all cursor-zoom-in group relative border border-gray-50"
+              className="w-11 h-11 rounded-2xl bg-slate-50 flex items-center justify-center ring-1 ring-slate-900/[0.06] shadow-sm shrink-0 p-1.5 hover:scale-105 transition-all cursor-zoom-in group relative"
             >
               {settings?.logo ? (
                 <img src={settings.logo} className="w-full h-full object-contain transition-all" alt="Logo" />
               ) : (
-                <i className="fas fa-store text-xl text-primary"></i>
+                <i className="fas fa-store text-lg text-slate-900"></i>
               )}
-              <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-primary/20 rounded-2xl">
-                <i className="fas fa-search-plus text-white drop-shadow-md"></i>
+              <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900/20 rounded-2xl">
+                <i className="fas fa-search-plus text-white drop-shadow-md text-xs"></i>
               </div>
             </button>
             <div className="flex flex-col overflow-hidden">
-              <span className="text-sm font-black text-gray-900 leading-tight tracking-tight uppercase break-words line-clamp-2">
+              <span className="text-[13.5px] font-black text-slate-900 leading-tight tracking-tight break-words line-clamp-2">
                 {settings?.name || 'Creativos Gift'}
               </span>
-              <div className="flex items-center gap-2 mt-0.5">
-                <span className="w-2 h-2 rounded-full bg-green-500"></span>
-                <span className="text-[9px] font-black text-gray-400 uppercase tracking-widest">
-                  Punto de Venta
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                <span className="text-[10px] font-bold text-slate-400 tracking-wide">
+                  Sistema Unificado
                 </span>
               </div>
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4 custom-scrollbar" aria-label="Menú principal">
+        <nav className="flex-1 overflow-y-auto px-3 py-3.5 space-y-4 custom-scrollbar" aria-label="Menú principal">
           {visibleGroups.map((group) => (
-            <div key={group.id} className="space-y-1">
-              <p className="px-3 text-[10px] font-black uppercase tracking-widest text-slate-400">
+            <div key={group.id} className="space-y-0.5">
+              <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">
                 {group.label}
               </p>
-              {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onNavigate(item.id);
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-bold tracking-tight transition-all relative group
-                    ${
-                      activePage === item.id
-                        ? 'bg-primary text-white shadow-lg shadow-primary/25 translate-x-0.5'
-                        : 'text-gray-600 hover:bg-primary/5 hover:text-primary'
-                    }`}
-                >
-                  <div
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all
-                    ${
-                      activePage === item.id
-                        ? 'bg-white/20 scale-105 shadow-sm'
-                        : 'bg-gray-100 group-hover:bg-primary/10 text-gray-500 group-hover:text-primary'
+              {group.items.map((item) => {
+                const isActive = activePage === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onNavigate(item.id);
+                      setSidebarOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl text-[13px] font-bold tracking-tight transition-all relative group ${
+                      isActive
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
                     }`}
                   >
-                    <i className={`fas fa-${item.icon} text-sm`}></i>
-                  </div>
-                  <span className="flex-1 text-left truncate whitespace-nowrap">{item.label}</span>
-                  {badges[item.id] > 0 && (
-                    <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full min-w-[20px] text-center shadow-sm border border-white/20">
-                      {badges[item.id]}
-                    </span>
-                  )}
-                </button>
-              ))}
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all ${
+                        isActive
+                          ? 'bg-white/15 text-white'
+                          : 'bg-slate-100/90 text-slate-500 group-hover:bg-white group-hover:text-slate-900'
+                      }`}
+                    >
+                      <i className={`fas fa-${item.icon} text-[13px]`}></i>
+                    </div>
+                    <span className="flex-1 text-left truncate whitespace-nowrap">{item.label}</span>
+                    {badges[item.id] > 0 && (
+                      <span
+                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full min-w-[20px] text-center ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-rose-500 text-white shadow-sm'
+                        }`}
+                      >
+                        {badges[item.id]}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           ))}
         </nav>
 
-        <div className="p-3.5 border-t border-gray-100 space-y-2">
+        <div className="p-3 border-t border-slate-100 space-y-2">
           {user && (
-            <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="w-8 h-8 rounded-full bg-primary/10 text-primary font-black text-xs flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-2xl bg-slate-50/90 ring-1 ring-slate-900/[0.04]">
+              <div className="w-8 h-8 rounded-full bg-slate-900 text-white font-bold text-xs flex items-center justify-center shrink-0">
                 {user.name?.charAt(0) || '?'}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-extrabold text-slate-800 truncate">{user.name}</p>
-                <p className="text-[10px] font-bold uppercase text-slate-400">{user.role}</p>
+                <p className="text-xs font-extrabold text-slate-900 truncate">{user.name}</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{user.role}</p>
               </div>
             </div>
           )}
           <button
             type="button"
             onClick={onLogout}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-red-500 hover:bg-red-50 transition"
+            className="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition"
           >
             <i className="fas fa-sign-out-alt"></i> Cerrar sesión
           </button>
@@ -388,42 +395,42 @@ export const Layout: React.FC<LayoutProps> = ({
       </aside>
 
       <main className="flex-1 flex flex-col min-w-0 h-full relative">
-        {/* Cabecera Desktop */}
-        <header className="hidden lg:flex h-16 bg-white border-b border-gray-200 items-center justify-between px-8 shrink-0 z-20">
-          <div className="font-bold text-gray-500 text-sm flex items-center gap-2">
+        {/* Cabecera Desktop Glass */}
+        <header className="hidden lg:flex h-16 bg-white/80 backdrop-blur-xl border-b border-slate-200/70 items-center justify-between px-8 shrink-0 z-20">
+          <div className="font-semibold text-slate-400 text-sm flex items-center gap-2">
             {canGoBack && onGoBack && (
               <button
                 type="button"
                 onClick={onGoBack}
-                className="mr-1 inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                className="mr-1 inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200/80 transition"
               >
                 <i className="fas fa-chevron-left text-[10px]" />
                 <span>Atrás</span>
               </button>
             )}
-            <span className="opacity-50">Menú</span>
-            <i className="fas fa-chevron-right text-[10px]"></i>
-            <span className="text-primary">{activeTitle}</span>
+            <span className="text-slate-400">Panel</span>
+            <i className="fas fa-chevron-right text-[9px] text-slate-300"></i>
+            <span className="font-extrabold text-slate-900 tracking-tight">{activeTitle}</span>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3.5">
             <NotificationBell alerts={alerts} onNavigate={onNavigate} />
-            <div className="h-8 w-px bg-gray-200 mx-2"></div>
-            <div className="flex items-center gap-3">
+            <div className="h-6 w-px bg-slate-200/80"></div>
+            <div className="flex items-center gap-2.5">
               <div className="text-right hidden xl:block">
-                <p className="text-sm font-bold text-gray-800 leading-none">{user?.name}</p>
-                <p className="text-[10px] text-gray-500 font-bold uppercase mt-1">{user?.role}</p>
+                <p className="text-xs font-extrabold text-slate-900 leading-none">{user?.name}</p>
+                <p className="text-[10px] text-slate-400 font-semibold uppercase mt-1">{user?.role}</p>
               </div>
-              <div className="w-9 h-9 bg-primary/10 text-primary border border-primary/20 rounded-full flex items-center justify-center font-bold shadow-sm">
+              <div className="w-9 h-9 bg-slate-900 text-white rounded-full flex items-center justify-center font-bold text-xs shadow-sm ring-2 ring-slate-900/10">
                 {user?.name?.charAt(0) || '?'}
               </div>
             </div>
           </div>
         </header>
 
-        {/* Cabecera Móvil con soporte completo de Safe Area (Dynamic Island / Notch iPhone) */}
+        {/* Cabecera Móvil Glass con Safe Area (Dynamic Island / Notch iPhone) */}
         <header
-          className="lg:hidden bg-white/95 backdrop-blur-md border-b border-gray-200 shrink-0 z-30"
+          className="lg:hidden bg-white/80 backdrop-blur-xl border-b border-slate-200/70 shrink-0 z-30"
           style={{ paddingTop: 'env(safe-area-inset-top)' }}
         >
           <div className="h-14 flex items-center justify-between gap-2 px-3">
@@ -432,30 +439,30 @@ export const Layout: React.FC<LayoutProps> = ({
                 type="button"
                 onClick={() => setSidebarOpen(true)}
                 aria-label="Abrir menú"
-                className="w-11 h-11 flex items-center justify-center bg-slate-100 hover:bg-slate-200 active:scale-95 rounded-xl text-slate-800 transition"
+                className="w-9 h-9 flex items-center justify-center bg-slate-100/90 hover:bg-slate-200/80 active:scale-95 rounded-full text-slate-700 transition"
               >
-                <i className="fas fa-bars text-base"></i>
+                <i className="fas fa-bars text-sm"></i>
               </button>
               {canGoBack && onGoBack && (
                 <button
                   type="button"
                   onClick={onGoBack}
                   aria-label="Regresar al menú anterior"
-                  className="h-10 px-2.5 flex items-center gap-1 bg-slate-100 hover:bg-slate-200 active:scale-95 rounded-xl text-slate-700 text-xs font-extrabold transition"
+                  className="h-9 px-3 flex items-center gap-1 bg-slate-100/90 hover:bg-slate-200/80 active:scale-95 rounded-full text-slate-700 text-xs font-bold transition"
                 >
-                  <i className="fas fa-chevron-left text-[11px]" />
+                  <i className="fas fa-chevron-left text-[10px]" />
                   <span>Atrás</span>
                 </button>
               )}
             </div>
 
-            <span className="font-black text-sm text-primary truncate text-center flex-1 px-1">
+            <span className="font-extrabold text-[15px] tracking-tight text-slate-900 truncate text-center flex-1 px-1">
               {activeTitle}
             </span>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <NotificationBell alerts={alerts} onNavigate={onNavigate} />
-              <div className="w-9 h-9 bg-primary rounded-full flex items-center justify-center text-white font-bold text-xs shadow-sm">
+              <div className="w-8 h-8 bg-slate-900 rounded-full flex items-center justify-center text-white font-bold text-xs shadow-sm ring-2 ring-slate-900/10">
                 {user?.name?.charAt(0) || '?'}
               </div>
             </div>
@@ -464,19 +471,19 @@ export const Layout: React.FC<LayoutProps> = ({
 
         <div
           key={activePage}
-          className="flex-1 overflow-y-auto p-4 lg:p-8 relative animate-fade-in-up pb-24 lg:pb-8"
+          className="flex-1 overflow-y-auto px-3.5 py-3.5 lg:p-8 relative animate-fade-in-up pb-24 lg:pb-8"
           style={{ paddingBottom: 'calc(5.25rem + env(safe-area-inset-bottom))' }}
         >
           {children}
         </div>
 
-        {/* Barra inferior estilo iPhone para acceso con el pulgar */}
+        {/* Barra inferior estilo iOS Glass para acceso con el pulgar */}
         <nav
           aria-label="Navegación rápida móvil"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/88 backdrop-blur-xl border-t border-slate-200/70 shadow-[0_-8px_28px_rgba(15,23,42,0.06)]"
           style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         >
-          <div className="grid grid-cols-5 h-16 max-w-lg mx-auto px-1">
+          <div className="grid grid-cols-5 h-[62px] max-w-lg mx-auto px-1.5">
             {visibleBottomTabs.map((tab) => {
               const isActive = activePage === tab.id && !sidebarOpen;
               const badgeCount = badges[tab.id] || 0;
@@ -488,20 +495,23 @@ export const Layout: React.FC<LayoutProps> = ({
                     setSidebarOpen(false);
                     onNavigate(tab.id);
                   }}
-                  className={`flex flex-col items-center justify-center gap-1 relative transition active:scale-95 ${
-                    isActive ? 'text-primary font-black' : 'text-slate-500 font-semibold'
+                  className={`flex flex-col items-center justify-center gap-0.5 relative transition active:scale-95 ${
+                    isActive ? 'text-slate-900 font-extrabold' : 'text-slate-400 font-semibold'
                   }`}
                 >
-                  <div className="relative">
-                    <i className={`fas fa-${tab.icon} text-lg`} />
+                  <div
+                    className={`relative flex items-center justify-center rounded-full px-3 py-1 transition-all ${
+                      isActive ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500'
+                    }`}
+                  >
+                    <i className={`fas fa-${tab.icon} text-[15px]`} />
                     {badgeCount > 0 && (
-                      <span className="absolute -top-1.5 -right-2.5 bg-red-500 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full min-w-[16px] text-center leading-4 shadow">
+                      <span className="absolute -top-1 -right-1.5 bg-rose-500 text-white text-[9px] font-black px-1.5 rounded-full min-w-[16px] text-center leading-4 ring-2 ring-white">
                         {badgeCount > 99 ? '99+' : badgeCount}
                       </span>
                     )}
                   </div>
-                  <span className="text-[10px] leading-none truncate max-w-full">{tab.label}</span>
-                  {isActive && <span className="absolute top-0 inset-x-3 h-0.5 bg-primary rounded-b-full" />}
+                  <span className="text-[10px] leading-none truncate max-w-full tracking-tight">{tab.label}</span>
                 </button>
               );
             })}
@@ -509,18 +519,21 @@ export const Layout: React.FC<LayoutProps> = ({
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
               aria-label="Abrir menú completo"
-              className={`flex flex-col items-center justify-center gap-1 relative transition active:scale-95 ${
-                sidebarOpen ? 'text-primary font-black' : 'text-slate-500 font-semibold'
+              className={`flex flex-col items-center justify-center gap-0.5 relative transition active:scale-95 ${
+                sidebarOpen ? 'text-slate-900 font-extrabold' : 'text-slate-400 font-semibold'
               }`}
             >
-              <i className={`fas ${sidebarOpen ? 'fa-times' : 'fa-bars'} text-lg`} />
-              <span className="text-[10px] leading-none">Menú</span>
-              {sidebarOpen && <span className="absolute top-0 inset-x-3 h-0.5 bg-primary rounded-b-full" />}
+              <div
+                className={`flex items-center justify-center rounded-full px-3 py-1 transition-all ${
+                  sidebarOpen ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500'
+                }`}
+              >
+                <i className={`fas ${sidebarOpen ? 'fa-times' : 'fa-bars'} text-[15px]`} />
+              </div>
+              <span className="text-[10px] leading-none tracking-tight">Menú</span>
             </button>
           </div>
         </nav>
-
-        {settings?.showFloatingWhatsapp && <WhatsAppButton phoneNumber={settings.whatsappNumber} />}
 
         {/* LOGO MODAL */}
         <Modal

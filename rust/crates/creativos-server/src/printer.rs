@@ -29,8 +29,12 @@ pub struct PrintDispatchResult {
 
 #[derive(Debug, Error)]
 pub enum PrintError {
-    #[error("Host TCP inválido: '{0}'")]
+    #[error("Host TCP inválido o no permitido: '{0}'")]
     InvalidHost(String),
+    #[error("Cola CUPS inválida: '{0}'")]
+    InvalidQueue(String),
+    #[error("Ruta de dispositivo no permitida (solo /dev/usb/lp* o /dev/lp*): '{0}'")]
+    InvalidDevicePath(String),
     #[error("Error de conexión/escritura TCP hacia {target}: {source}")]
     TcpIo {
         target: String,
@@ -43,6 +47,45 @@ pub enum PrintError {
         path: String,
         source: std::io::Error,
     },
+}
+
+fn is_allowed_tcp_target(host: &str, port: u16) -> bool {
+    if std::env::var("CREATIVOS_ALLOW_ANY_PRINTER_HOST").as_deref() == Ok("1") {
+        return !host.is_empty() && !host.contains(char::is_whitespace);
+    }
+    let port_ok = (9100..=9109).contains(&port) || port == 515 || port == 631;
+    if !port_ok {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".local") {
+        return !host.contains(char::is_whitespace) && !host.contains('/');
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback(),
+        };
+    }
+    false
+}
+
+fn is_valid_cups_queue(queue: &str) -> bool {
+    !queue.is_empty()
+        && queue.len() <= 64
+        && !queue.starts_with('-')
+        && queue
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn is_allowed_device_path(path: &str) -> bool {
+    if path.contains("..") || path.contains('\0') {
+        return false;
+    }
+    let suffix = path
+        .strip_prefix("/dev/usb/lp")
+        .or_else(|| path.strip_prefix("/dev/lp"));
+    matches!(suffix, Some(rest) if !rest.is_empty() && rest.len() <= 4 && rest.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Sends raw ZPL II or TSPL bytes directly to a thermal label printer.
@@ -60,8 +103,8 @@ pub async fn dispatch_raw_thermal(
         }),
         PrinterTarget::Tcp { host, port } => {
             let host = host.trim();
-            if host.is_empty() || host.contains(char::is_whitespace) {
-                return Err(PrintError::InvalidHost(host.to_string()));
+            if !is_allowed_tcp_target(host, *port) {
+                return Err(PrintError::InvalidHost(format!("{host}:{port}")));
             }
             let addr = format!("{host}:{port}");
             let mut stream = tokio::time::timeout(
@@ -99,6 +142,9 @@ pub async fn dispatch_raw_thermal(
         }
         PrinterTarget::CupsQueue { queue_name } => {
             let queue = queue_name.trim().to_string();
+            if !is_valid_cups_queue(&queue) {
+                return Err(PrintError::InvalidQueue(queue));
+            }
             let raw_bytes = bytes.to_vec();
             let q_clone = queue.clone();
             tokio::task::spawn_blocking(move || -> Result<(), PrintError> {
@@ -145,6 +191,9 @@ pub async fn dispatch_raw_thermal(
         }
         PrinterTarget::DevicePath { path } => {
             let dev_path = path.trim().to_string();
+            if !is_allowed_device_path(&dev_path) {
+                return Err(PrintError::InvalidDevicePath(dev_path));
+            }
             let raw_bytes = bytes.to_vec();
             let p_clone = dev_path.clone();
             tokio::task::spawn_blocking(move || -> Result<(), PrintError> {
@@ -161,7 +210,7 @@ pub async fn dispatch_raw_thermal(
                         source,
                     })?;
                 file.flush().map_err(|source| PrintError::DeviceIo {
-                    path: p_clone,
+                    path: p_clone.clone(),
                     source,
                 })?;
                 Ok(())
@@ -179,5 +228,30 @@ pub async fn dispatch_raw_thermal(
                 message: format!("Etiqueta enviada directo a '{dev_path}' ({} bytes).", bytes.len()),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_arbitrary_device_paths_and_flag_queues() {
+        assert!(is_allowed_device_path("/dev/usb/lp0"));
+        assert!(is_allowed_device_path("/dev/lp1"));
+        assert!(!is_allowed_device_path("/etc/passwd"));
+        assert!(!is_allowed_device_path("/dev/usb/lp0/../sda"));
+        assert!(is_valid_cups_queue("Zebra_ZP450"));
+        assert!(!is_valid_cups_queue("-o evil"));
+        assert!(!is_valid_cups_queue("printer;rm -rf /"));
+    }
+
+    #[test]
+    fn blocks_ssrf_and_non_printer_ports() {
+        assert!(is_allowed_tcp_target("192.168.1.50", 9100));
+        assert!(is_allowed_tcp_target("127.0.0.1", 9100));
+        assert!(!is_allowed_tcp_target("169.254.169.254", 80));
+        assert!(!is_allowed_tcp_target("8.8.8.8", 9100));
+        assert!(!is_allowed_tcp_target("192.168.1.50", 22));
     }
 }

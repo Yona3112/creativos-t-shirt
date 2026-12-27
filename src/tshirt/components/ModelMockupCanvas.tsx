@@ -402,9 +402,16 @@ function getRecoloredBaseCanvas(
 
   ctx.putImageData(img, 0, 0);
 
-  if (recolorCache.size >= 18) {
+  if (recolorCache.size >= 10) {
     const first = recolorCache.keys().next().value;
-    if (first) recolorCache.delete(first);
+    if (first) {
+      const evicted = recolorCache.get(first);
+      if (evicted) {
+        evicted.width = 0;
+        evicted.height = 0;
+      }
+      recolorCache.delete(first);
+    }
   }
   recolorCache.set(fullKey, canvas);
   return canvas;
@@ -448,6 +455,19 @@ export function ModelMockupCanvas({
   const viewKey: 'back' | 'front' = placement === 'back' ? 'back' : 'front';
   const viewAsset = sceneCfg[viewKey];
   const fullSceneKey = `${sceneCfg.id}-${viewKey}-v5`;
+
+  // Liberar buffers de canvas temporales al desmontar (evita presión de memoria en iPhone)
+  useEffect(() => {
+    return () => {
+      for (const ref of [workArtCanvasRef, workFoldCanvasRef]) {
+        if (ref.current) {
+          ref.current.width = 0;
+          ref.current.height = 0;
+          ref.current = null;
+        }
+      }
+    };
+  }, []);
 
   // Precalentar en segundo plano la cara opuesta (Frente/Espalda) para que el slide sea instantáneo en cualquier campaña
   useEffect(() => {

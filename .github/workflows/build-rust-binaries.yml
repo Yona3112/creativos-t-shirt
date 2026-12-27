@@ -6,6 +6,9 @@ on:
     tags:
       - 'rust-v*'
 
+permissions:
+  contents: read
+
 jobs:
   build-server:
     name: Build creativos-server (${{ matrix.os }})

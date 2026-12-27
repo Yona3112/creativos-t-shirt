@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 
 #[derive(Clone)]
@@ -218,11 +218,12 @@ async fn label_preview_handler(
     Json(req): Json<LabelPrintRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_auth(&headers, state.bearer_token.as_deref())?;
-    let raw = render_thermal_payload(&req.label, req.language, req.paper, req.copies);
+    let copies = req.copies.clamp(1, 50);
+    let raw = render_thermal_payload(&req.label, req.language, req.paper, copies);
     Ok(Json(json!({
         "language": req.language,
         "paper": req.paper,
-        "copies": req.copies,
+        "copies": copies,
         "bytes": raw.len(),
         "payload": raw
     })))
@@ -234,7 +235,8 @@ async fn label_print_handler(
     Json(req): Json<LabelPrintRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_auth(&headers, state.bearer_token.as_deref())?;
-    let raw = render_thermal_payload(&req.label, req.language, req.paper, req.copies);
+    let copies = req.copies.clamp(1, 50);
+    let raw = render_thermal_payload(&req.label, req.language, req.paper, copies);
     let dispatch = dispatch_raw_thermal(&req.target, &raw).await.map_err(|e| {
         (
             StatusCode::BAD_GATEWAY,
@@ -307,13 +309,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return run_stdio_mcp(firestore).await;
     }
 
+    let host = std::env::var("CREATIVOS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port: u16 = std::env::var("CREATIVOS_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8787);
+    let addr: SocketAddr = format!("{host}:{port}").parse()?;
+
     let bearer_token = std::env::var("CREATIVOS_MCP_TOKEN")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
     if bearer_token.is_none() {
-        warn!("CREATIVOS_MCP_TOKEN no configurado: el servidor correrá sin Bearer auth (solo recomendado en localhost).");
+        if !addr.ip().is_loopback() {
+            return Err(
+                "Seguridad: CREATIVOS_MCP_TOKEN es obligatorio al escuchar fuera de loopback (127.0.0.1 / ::1)."
+                    .into(),
+            );
+        }
+        warn!("CREATIVOS_MCP_TOKEN no configurado: escuchando únicamente en loopback local ({addr}).");
     }
 
     let state = Arc::new(AppState {
@@ -321,10 +336,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bearer_token,
     });
 
+    let allowed_origins: Vec<axum::http::HeaderValue> = std::env::var("CREATIVOS_ALLOWED_ORIGINS")
+        .unwrap_or_else(|_| {
+            "https://creativos-t-shirt.web.app,https://creativos-t-shirt.firebaseapp.com,http://localhost:5173,http://127.0.0.1:5173"
+                .to_string()
+        })
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_origin(allowed_origins)
+        .allow_methods([axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::OPTIONS])
+        .allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+        ]);
 
     let app = Router::new()
         .route("/health", get(health_handler))
@@ -336,13 +363,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/mcp", post(mcp_handler))
         .layer(cors)
         .with_state(state);
-
-    let host = std::env::var("CREATIVOS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port: u16 = std::env::var("CREATIVOS_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8787);
-    let addr: SocketAddr = format!("{host}:{port}").parse()?;
 
     info!("🦀 Creativos Enterprise Rust Server escuchando en http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;

@@ -126,12 +126,12 @@ fn esc_zpl(s: &str) -> String {
 }
 
 fn esc_tspl(s: &str) -> String {
-    to_ascii_clean(s).replace('"', "'")
+    to_ascii_clean(s).replace('"', "'").replace('\\', " ")
 }
 
 /// Generates raw **ZPL II** commands (203 DPI) for Zebra / Rollo / Munbyn / Phomemo 4×6" thermal printers.
 pub fn build_zpl(label: &ShippingLabel, copies: u32) -> String {
-    let copies = copies.max(1);
+    let copies = copies.clamp(1, 50);
     let bc = sanitize_barcode(if label.tracking_number.trim().is_empty() {
         &label.folio_label
     } else {

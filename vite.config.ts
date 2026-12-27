@@ -49,12 +49,35 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-firebase': ['firebase/app', 'firebase/auth', 'firebase/firestore'],
-          'vendor-charts': ['recharts'],
-          'vendor-motion': ['motion/react'],
-          'vendor-barcode': ['jsbarcode']
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+            return 'vendor-react';
+          }
+          if (id.includes('@firebase/firestore') || id.includes('firebase/firestore')) {
+            return 'vendor-firestore';
+          }
+          if (id.includes('firebase') || id.includes('@firebase')) {
+            return 'vendor-firebase';
+          }
+          if (id.includes('@supabase')) {
+            return 'vendor-supabase';
+          }
+          if (id.includes('dexie')) {
+            return 'vendor-dexie';
+          }
+          if (id.includes('recharts') || id.includes('/d3-')) {
+            return 'vendor-charts';
+          }
+          if (id.includes('/motion/') || id.includes('framer-motion')) {
+            return 'vendor-motion';
+          }
+          if (id.includes('jsbarcode')) {
+            return 'vendor-barcode';
+          }
+          if (id.includes('lucide-react')) {
+            return 'vendor-icons';
+          }
         }
       }
     }

@@ -161,35 +161,13 @@ export async function applyBackgroundRemoval(
 }
 
 /**
- * Quita el fondo usando la red neuronal ISNet (@imgly/background-removal) directamente en el navegador,
- * ideal para fotografías complejas o diseños con fondos degradados/multicolor.
- * Si no hay conexión para descargar los pesos WASM/ONNX en el primer uso, aplica el recorte de contorno de alta precisión.
+ * Quita el fondo usando recorte de contorno + matting perceptual 100% local en el navegador
+ * (sin ejecutar scripts remotos de CDNs externos para mantener seguridad CSP y funcionamiento offline).
  */
 export async function removeBackgroundWithAI(
   sourceDataUrl: string,
   onProgress?: (msg: string) => void
 ): Promise<string> {
-  try {
-    onProgress?.('Cargando motor IA de recorte profesional...');
-    const modUrl = 'https://esm.sh/@imgly/background-removal@1.5.5';
-    const mod: any = await import(/* @vite-ignore */ modUrl);
-    const removeBgFn = mod.removeBackground || mod.default;
-    if (typeof removeBgFn === 'function') {
-      const resBlob: Blob = await removeBgFn(sourceDataUrl, {
-        model: 'medium',
-        output: { format: 'image/png', quality: 1 },
-        progress: (_key: string, current: number, total: number) => {
-          if (total > 0) {
-            const pct = Math.min(99, Math.round((current / total) * 100));
-            onProgress?.(`Procesando con IA: ${pct}%`);
-          }
-        }
-      });
-      return await blobToDataUrl(resBlob);
-    }
-  } catch {
-    /* Fallback inmediato al algoritmo de contorno + matting perceptual */
-  }
   onProgress?.('Aplicando recorte de contorno de alta precisión...');
   return applyBackgroundRemoval(sourceDataUrl, true, 32);
 }

@@ -384,13 +384,28 @@ function compileProgram(gl: WebGLRenderingContext): WebGLProgram | null {
   };
   const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
   const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
-  if (!vs || !fs) return null;
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
   const prog = gl.createProgram();
-  if (!prog) return null;
+  if (!prog) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
   gl.attachShader(prog, vs);
   gl.attachShader(prog, fs);
   gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+  gl.detachShader(prog, vs);
+  gl.detachShader(prog, fs);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    return null;
+  }
   return prog;
 }
 
@@ -399,13 +414,14 @@ function compileProgram(gl: WebGLRenderingContext): WebGLProgram | null {
  * Sin esto, un PNG con mucho borde vacío se ve pequeño y descentrado (el arte real
  * queda flotando dentro de un lienzo invisible). Devuelve la fuente recortada y su aspecto real.
  */
-function trimDesignImage(img: HTMLImageElement): { source: TexImageSource; aspect: number } {
+function trimDesignImage(img: HTMLImageElement): { source: TexImageSource; aspect: number; ownedCanvas?: HTMLCanvasElement } {
   const w = img.naturalWidth;
   const h = img.naturalHeight;
   const fallback = { source: img as TexImageSource, aspect: w / Math.max(1, h) };
   if (!w || !h) return fallback;
+  let c: HTMLCanvasElement | null = null;
   try {
-    const c = document.createElement('canvas');
+    c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -433,23 +449,36 @@ function trimDesignImage(img: HTMLImageElement): { source: TexImageSource; aspec
     out.width = cw;
     out.height = ch;
     out.getContext('2d')?.drawImage(c, minX, minY, cw, ch, 0, 0, cw, ch);
-    return { source: out, aspect: cw / Math.max(1, ch) };
+    return { source: out, aspect: cw / Math.max(1, ch), ownedCanvas: out };
   } catch {
     return fallback;
+  } finally {
+    if (c) {
+      c.width = 0;
+      c.height = 0;
+    }
   }
 }
 
 function uploadDecalTexture(gl: WebGLRenderingContext, tex: WebGLTexture, img: HTMLImageElement): number {
-  const { source, aspect } = trimDesignImage(img);
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  if (gl.isContextLost()) return 1;
+  const { source, aspect, ownedCanvas } = trimDesignImage(img);
+  try {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  } finally {
+    if (ownedCanvas) {
+      ownedCanvas.width = 0;
+      ownedCanvas.height = 0;
+    }
+  }
   return aspect;
 }
 
@@ -1768,10 +1797,10 @@ export function InteractiveShirt3D({
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[1fr_280px]">
         <div className="min-w-0 space-y-3">
         {/* LIENZO 3D CENTRAL */}
-        <div className="relative overflow-hidden rounded-[24px] border border-slate-200/80 bg-gradient-to-b from-white via-[#F5F5F7] to-[#ECECEF] p-3 shadow-sm sm:p-4">
-          {/* Barra superior flotante: Vista, Modelo/3D y Stock */}
-          <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center rounded-xl border border-slate-200/90 bg-white/95 p-0.5 shadow-sm backdrop-blur-md">
+        <div className="relative overflow-hidden rounded-[28px] bg-gradient-to-b from-white via-[#F6F7FA] to-[#EBEEF3] p-3 ring-1 ring-slate-900/[0.06] shadow-[0_12px_36px_-18px_rgba(15,23,42,0.16)] sm:p-4">
+          {/* Barra superior compacta estilo iOS Glass: Vista | Modelo/3D + Zoom en una sola línea */}
+          <div className="relative z-10 flex items-center justify-between gap-1.5">
+            <div className="inline-flex items-center rounded-full bg-white/85 p-0.5 shadow-sm ring-1 ring-slate-900/[0.06] backdrop-blur-md">
               {(
                 useModelStage
                   ? ([
@@ -1802,7 +1831,7 @@ export function InteractiveShirt3D({
                         onDesignChange?.({ placement: sideKey });
                       }
                     }}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition sm:px-3 sm:text-xs ${
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs ${
                       active
                         ? 'bg-slate-900 text-white shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1814,29 +1843,13 @@ export function InteractiveShirt3D({
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {stockBadge && (
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold ${
-                    stockBadge.available
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-amber-200 bg-amber-50 text-amber-800'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      stockBadge.available ? 'bg-emerald-500' : 'bg-amber-500'
-                    }`}
-                  />
-                  {stockBadge.text}
-                </span>
-              )}
+            <div className="flex items-center gap-1.5">
               {!modelFailed && (
-                <div className="inline-flex rounded-xl border border-slate-200/90 bg-white/95 p-0.5 shadow-sm backdrop-blur-md">
+                <div className="inline-flex rounded-full bg-white/85 p-0.5 shadow-sm ring-1 ring-slate-900/[0.06] backdrop-blur-md">
                   <button
                     type="button"
                     onClick={() => setViewMode('model')}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition sm:text-xs ${
                       useModelStage
                         ? 'bg-slate-900 text-white shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1847,7 +1860,7 @@ export function InteractiveShirt3D({
                   <button
                     type="button"
                     onClick={() => setViewMode('3d')}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition sm:text-xs ${
                       !useModelStage
                         ? 'bg-slate-900 text-white shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1860,16 +1873,38 @@ export function InteractiveShirt3D({
               <button
                 type="button"
                 onClick={() => setZoom((z) => (z > 1.35 ? 1 : 1.7))}
-                className={`rounded-xl border px-3 py-1 text-xs font-semibold shadow-sm backdrop-blur-md transition ${
+                aria-label={zoom > 1.35 ? 'Alejar vista' : 'Acercar vista'}
+                title={zoom > 1.35 ? 'Alejar' : 'Acercar'}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full shadow-sm ring-1 backdrop-blur-md transition active:scale-95 sm:h-auto sm:w-auto sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs sm:font-bold ${
                   zoom > 1.35
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200/90 bg-white/95 text-slate-700 hover:bg-white'
+                    ? 'bg-slate-900 text-white ring-slate-900'
+                    : 'bg-white/85 text-slate-700 ring-slate-900/[0.06] hover:bg-white'
                 }`}
               >
-                {zoom > 1.35 ? 'Alejar' : 'Acercar'}
+                <i className={`fas ${zoom > 1.35 ? 'fa-search-minus' : 'fa-search-plus'} text-[11px]`} />
+                <span className="hidden sm:inline">{zoom > 1.35 ? 'Alejar' : 'Acercar'}</span>
               </button>
             </div>
           </div>
+
+          {stockBadge && (
+            <div className="mt-2 flex items-center justify-center">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 backdrop-blur-md ${
+                  stockBadge.available
+                    ? 'bg-emerald-500/10 text-emerald-800 ring-emerald-500/20'
+                    : 'bg-amber-500/10 text-amber-800 ring-amber-500/20'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    stockBadge.available ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+                {stockBadge.text}
+              </span>
+            </div>
+          )}
 
           {/* Escenario Admin: Vista Modelo Real o 3D */}
           {useModelStage ? (
@@ -1935,7 +1970,7 @@ export function InteractiveShirt3D({
             </div>
           ) : (
             <div
-              className="relative mx-auto flex w-full max-w-[245px] items-center justify-center sm:max-w-[330px]"
+              className="relative mx-auto flex w-full max-w-[265px] items-center justify-center sm:max-w-[340px]"
               style={{ aspectRatio: '1 / 1' }}
             >
               <div
@@ -1999,9 +2034,9 @@ export function InteractiveShirt3D({
             </div>
           )}
 
-          {/* Barra de Color limpia debajo de la camisa (solo en Paso 1 o Estudio General, sin duplicar en Paso 2) */}
+          {/* Barra de Color glass debajo de la camisa */}
           {(!wizardStep || wizardStep === 'color') && colorOptions && colorOptions.length > 0 && onSelectColor && (
-            <div className="mt-2 rounded-2xl bg-white/90 p-3 shadow-sm ring-1 ring-black/5 backdrop-blur-md">
+            <div className="mt-2 rounded-[20px] bg-white/88 p-3 shadow-sm ring-1 ring-slate-900/[0.06] backdrop-blur-xl">
               {(() => {
                 const seenNames = new Set<string>();
                 const uniqueColors = colorOptions.filter((c) => {
@@ -2019,28 +2054,30 @@ export function InteractiveShirt3D({
 
                 return (
                   <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className="h-4 w-4 rounded-full border border-black/20"
+                          className="h-4 w-4 shrink-0 rounded-full ring-1 ring-black/15"
                           style={{ backgroundColor: curColor.hex }}
                         />
-                        <span className="text-xs font-semibold text-slate-900">
+                        <span className="truncate text-xs font-bold text-slate-900">
                           {curColor.name}
                         </span>
                         {curColor.stockText && (
-                          <span className="text-xs text-slate-500">· {curColor.stockText}</span>
+                          <span className="shrink-0 text-[11px] font-medium text-slate-400">
+                            · {curColor.stockText}
+                          </span>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
                         {onToggleColorIncluded && (
                           <button
                             type="button"
                             onClick={() => onToggleColorIncluded(curColor.id)}
-                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
                               curIncluded
-                                ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                                ? 'bg-emerald-500/12 text-emerald-700 ring-1 ring-emerald-500/25'
                                 : 'bg-slate-100 text-slate-500'
                             }`}
                           >
@@ -2051,33 +2088,38 @@ export function InteractiveShirt3D({
                           <button
                             type="button"
                             onClick={() => onEditColor(curColor.id)}
-                            className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                            aria-label="Editar color"
+                            title="Editar color"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-slate-600 transition hover:bg-slate-200 hover:text-slate-900"
                           >
-                            Editar
+                            <i className="fas fa-pen text-[10px]" />
                           </button>
                         )}
                         {onDeleteColor && (
                           <button
                             type="button"
                             onClick={() => onDeleteColor(curColor.id)}
-                            className="rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-100"
+                            aria-label="Eliminar color"
+                            title="Eliminar color"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-rose-50 text-rose-600 transition hover:bg-rose-100"
                           >
-                            Eliminar
+                            <i className="fas fa-trash text-[10px]" />
                           </button>
                         )}
                         {onAddNewColor && (
                           <button
                             type="button"
                             onClick={onAddNewColor}
-                            className="rounded-full bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                            className="inline-flex h-7 items-center gap-1 rounded-full bg-slate-900 px-2.5 text-[11px] font-bold text-white transition hover:bg-slate-800 active:scale-95"
                           >
-                            + Color
+                            <i className="fas fa-plus text-[9px]" />
+                            <span>Color</span>
                           </button>
                         )}
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2.5 overflow-x-auto py-1 no-scrollbar">
                       {uniqueColors.map((c) => {
                         const active = activeColorId
                           ? c.id === activeColorId
@@ -2095,13 +2137,13 @@ export function InteractiveShirt3D({
                                 ? `${c.name}${c.stockText ? ` · ${c.stockText}` : ''}`
                                 : `${c.name} · ${compat.reason}`
                             }
-                            className={`relative h-7 w-7 rounded-full border transition-transform ${
+                            className={`relative h-8 w-8 shrink-0 rounded-full border transition-transform ${
                               !compat.allowed
                                 ? 'cursor-not-allowed border-slate-300 opacity-25'
                                 : active
-                                ? 'scale-110 border-slate-900 ring-2 ring-slate-900 ring-offset-2'
+                                ? 'scale-105 border-slate-900 ring-2 ring-slate-900 ring-offset-2'
                                 : included
-                                ? 'border-black/20 hover:scale-105'
+                                ? 'border-black/15 hover:scale-105'
                                 : 'border-dashed border-slate-300 opacity-40'
                             }`}
                             style={{ backgroundColor: c.hex }}
@@ -3303,13 +3345,15 @@ function WebGLShirtCanvas({
     const ctx = glRef.current;
     if (!ctx) return;
     const { gl, decalTex } = ctx;
-    if (!designUrl || !decalTex) {
+    if (!designUrl || !decalTex || gl.isContextLost()) {
       stateRef.current.hasDecal = false;
       return;
     }
+    let cancelled = false;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (cancelled || glRef.current?.gl !== gl || gl.isContextLost()) return;
       stateRef.current.decalAspect = uploadDecalTexture(gl, decalTex, img);
       stateRef.current.hasDecal = true;
       // Impulso elástico al estampar el diseño sobre la prenda 3D
@@ -3319,6 +3363,9 @@ function WebGLShirtCanvas({
       rotRef.current.vx = -1.4;
     };
     img.src = designUrl;
+    return () => {
+      cancelled = true;
+    };
   }, [designUrl]);
 
   useEffect(() => {
@@ -3387,21 +3434,23 @@ function WebGLShirtCanvas({
 
     glRef.current = { gl, decalTex };
 
+    let disposed = false;
+
     // Si ya había un diseño al montar, cargarlo en TEXTURE0
     if (designUrl && decalTex) {
       const img = new Image();
+      img.crossOrigin = 'anonymous';
       img.onload = () => {
+        if (disposed || gl.isContextLost()) return;
         stateRef.current.decalAspect = uploadDecalTexture(gl, decalTex, img);
         stateRef.current.hasDecal = true;
       };
       img.src = designUrl;
     }
 
-    let disposed = false;
-
     // Cargar el modelo 3D real shirt_baked.glb y sus texturas horneadas
     void loadRealShirtGLB().then((glbData) => {
-      if (disposed) return;
+      if (disposed || gl.isContextLost()) return;
 
       const bindAttr = (buf: WebGLBuffer | null, data: Float32Array, name: string, size: number) => {
         const loc = gl.getAttribLocation(prog, name);
@@ -3471,6 +3520,7 @@ function WebGLShirtCanvas({
     const t0 = performance.now();
 
     const render = (now: number) => {
+      if (disposed || gl.isContextLost()) return;
       const elapsed = (now - t0) / 1000;
       const st = stateRef.current;
       const r = rotRef.current;
@@ -3598,6 +3648,29 @@ function WebGLShirtCanvas({
       disposed = true;
       canvas.removeEventListener('wheel', onWheelNative);
       cancelAnimationFrame(raf);
+      if (glRef.current?.gl === gl) {
+        glRef.current = null;
+      }
+      try {
+        if (!gl.isContextLost()) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, null);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          if (posBuf) gl.deleteBuffer(posBuf);
+          if (normBuf) gl.deleteBuffer(normBuf);
+          if (uvBuf) gl.deleteBuffer(uvBuf);
+          if (idxBuf) gl.deleteBuffer(idxBuf);
+          if (decalTex) gl.deleteTexture(decalTex);
+          if (normalTex) gl.deleteTexture(normalTex);
+          if (aoTex) gl.deleteTexture(aoTex);
+          gl.deleteProgram(prog);
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+      } catch {
+        // ignore WebGL cleanup errors on teardown
+      }
+      canvas.width = 1;
+      canvas.height = 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

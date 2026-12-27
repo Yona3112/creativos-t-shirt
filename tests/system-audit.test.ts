@@ -43,6 +43,7 @@ import {
 } from '../src/tshirt/lib/image';
 import { createInitialState } from '../src/tshirt/lib/seed';
 import { getState, replaceState, update } from '../src/tshirt/lib/store';
+import { compareShirtSize, resolveOrderItemDesign } from '../src/tshirt/lib/printReports';
 import { dayKey } from '../src/tshirt/lib/time';
 import type { CartLine } from '../src/tshirt/lib/types';
 import {
@@ -1240,6 +1241,93 @@ test('33. Ola 3 Menú Simplificado: 4 grupos claros, Admin ve 12 ítems y Vended
   assert.ok(vendorIds.includes('workshop'));
   assert.ok(vendorIds.includes('cashCut'));
 });
+
+test('34. Ola 4 Taller pedidos mixtos: camisa lisa NO hereda diseño ni foto de otra prenda del mismo pedido; orden estándar de tallas', () => {
+  const printedItem: any = {
+    id: 'it-1',
+    brandId: 'b1',
+    brandName: 'Bella+Canvas',
+    colorId: 'c1',
+    colorName: 'Negro',
+    colorHex: '#111111',
+    size: 'L',
+    qty: 1,
+    unitPrice: 35000,
+    designId: 'd-gallo',
+    designCode: 'D-01',
+    designName: 'Gallo Ranchero',
+    photoId: 'photo-gallo',
+    placement: 'back'
+  };
+  const plainItem: any = {
+    id: 'it-2',
+    brandId: 'b1',
+    brandName: 'Bella+Canvas',
+    colorId: 'c2',
+    colorName: 'Blanco',
+    colorHex: '#FFFFFF',
+    size: 'M',
+    qty: 2,
+    unitPrice: 30000
+  };
+  const mixedOrder: any = {
+    items: [printedItem, plainItem],
+    photoId: 'photo-gallo',
+    designId: 'd-gallo',
+    designCode: 'D-01',
+    designName: 'Gallo Ranchero',
+    placement: 'back',
+    workType: 'DTF'
+  };
+
+  const resPrinted = resolveOrderItemDesign(mixedOrder, printedItem);
+  assert.equal(resPrinted.hasPrint, true);
+  assert.equal(resPrinted.photoId, 'photo-gallo');
+  assert.equal(resPrinted.placement, 'back');
+  assert.ok(resPrinted.designLabel.includes('Gallo Ranchero'));
+
+  const resPlain = resolveOrderItemDesign(mixedOrder, plainItem);
+  assert.equal(resPlain.hasPrint, false);
+  assert.equal(resPlain.photoId, null);
+  assert.equal(resPlain.orderPhotoId, null);
+  assert.equal(resPlain.designName, null);
+  assert.equal(resPlain.placement, null);
+  assert.ok(resPlain.designLabel.toLowerCase().includes('lisa'));
+
+  // Pedido uniforme legacy (ningún item tiene metadata propia, solo el pedido) SÍ hereda
+  const legacyOrder: any = {
+    items: [plainItem],
+    photoId: 'photo-legacy',
+    designId: null,
+    designCode: null,
+    designName: 'Logo Viejo',
+    placement: 'center',
+    workType: 'DTF'
+  };
+  const resLegacy = resolveOrderItemDesign(legacyOrder, plainItem);
+  assert.equal(resLegacy.hasPrint, true);
+  assert.equal(resLegacy.photoId, 'photo-legacy');
+
+  // Orden estándar de tallas
+  const sorted = ['XL', 'S', '3XL', 'M', 'XS', '2XL', 'L'].sort(compareShirtSize);
+  assert.deepEqual(sorted, ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL']);
+});
+
+test('35. Ola 4 Seguridad MCP: adjust_pos_stock bloquea path traversal en productId', async () => {
+  const mcpMod = await import('../mcp/server.mjs');
+  const res = await mcpMod.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 99,
+    method: 'tools/call',
+    params: {
+      name: 'adjust_pos_stock',
+      arguments: { productId: '../pos_users/admin', delta: 5 }
+    }
+  });
+  assert.ok(res?.error, 'Debe rechazar productId con path traversal');
+  assert.ok(String(res.error.message).toLowerCase().includes('productid inválido'));
+});
+
 
 
 

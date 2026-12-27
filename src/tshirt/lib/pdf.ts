@@ -5,7 +5,7 @@ import { dayKey, fmtDate, fmtDateTime } from './time';
 import { downloadBlob } from './csv';
 import { STATUS_LABEL } from './actions';
 import { getState } from './store';
-import { lookupOrderDesignThumb, resolveOrderPhotosMap } from './printReports';
+import { lookupOrderDesignThumb, resolveOrderItemDesign, resolveOrderPhotosMap } from './printReports';
 
 const WIN_ANSI_MAP: Record<number, number> = {
   0x2013: 0x96, // –
@@ -785,7 +785,8 @@ export async function buildWorkshopOrdersPdfFile(
   const W = 900;
   const H = 1272;
   const M = 36;
-  const PX = 2.5; // Resolución alta para que Taller vea nítidos los diseños
+  // Escala adaptativa para evitar que PDFs con muchos pedidos superen el límite de memoria canvas en iPhone PWA
+  const PX = targetOrders.length > 6 ? 1.6 : targetOrders.length > 3 ? 2.0 : 2.2;
   const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
 
   const pages: HTMLCanvasElement[] = [];
@@ -958,13 +959,6 @@ export async function buildWorkshopOrdersPdfFile(
 
     let y = drawOrderHeaderAndClient(cur.ctx, cur.y, false);
 
-    // Pre-cargar miniaturas de las prendas del pedido
-    const orderFallbackImg = lookupOrderDesignThumb(
-      { photoId: o.photoId, designId: o.designId, designCode: o.designCode, designName: o.designName },
-      photoMap,
-      catalogDesigns
-    );
-
     for (let idx = 0; idx < o.items.length; idx++) {
       const it = o.items[idx];
       if (y + rowH > H - M - 26) {
@@ -992,24 +986,24 @@ export async function buildWorkshopOrdersPdfFile(
       ctx.strokeStyle = 'rgba(15,23,42,0.18)';
       ctx.stroke();
 
-      const itemImgSrc =
-        lookupOrderDesignThumb(
-          {
-            photoId: it.photoId,
-            photoUrl: it.photoUrl,
-            designId: it.designId || o.designId,
-            designCode: it.designCode || o.designCode,
-            designName: it.designName || o.designName,
-            orderPhotoId: o.photoId
-          },
-          photoMap,
-          catalogDesigns
-        ) || (o.photoId || o.designName ? orderFallbackImg : null);
+      const resolved = resolveOrderItemDesign(o, it);
+      const itemImgSrc = resolved.hasPrint
+        ? lookupOrderDesignThumb(
+            {
+              photoId: resolved.photoId,
+              photoUrl: resolved.photoUrl,
+              designId: resolved.designId,
+              designCode: resolved.designCode,
+              designName: resolved.designName,
+              orderPhotoId: resolved.orderPhotoId
+            },
+            photoMap,
+            catalogDesigns
+          )
+        : null;
 
       const loadedImg = await getDecoded(itemImgSrc);
-      const hasPrint = Boolean(
-        it.designName || it.photoId || (o.designName && !o.workType.toLowerCase().includes('lisa')) || o.photoId
-      );
+      const hasPrint = resolved.hasPrint;
 
       if (loadedImg) {
         const pad = 10;
@@ -1040,14 +1034,8 @@ export async function buildWorkshopOrdersPdfFile(
       ctx.font = `800 17px ${FONT}`;
       ctx.fillText(`${it.brandName} · ${it.colorName}`, mx + 22, y + 42);
 
-      const designTitle = it.designName
-        ? `${it.designCode ? `[${it.designCode}] ` : ''}${it.designName}`
-        : hasPrint
-        ? o.designName
-          ? `${o.designCode ? `[${o.designCode}] ` : ''}${o.designName}`
-          : 'Diseño Personalizado'
-        : 'Camisa Lisa (Sin estampado)';
-      const rawPlace = it.placement || o.placement;
+      const designTitle = resolved.designLabel;
+      const rawPlace = resolved.placement;
       const sideLabel = hasPrint
         ? rawPlace === 'back'
           ? '📍 ESPALDA (ATRÁS)'
@@ -1119,7 +1107,12 @@ export async function buildWorkshopOrdersPdfFile(
       ? `Taller-${String(targetOrders[0].folio).padStart(8, '0')}.pdf`
       : `Cola-Taller-${dayKey()}.pdf`;
   const file = packCanvasesToPdfFile(pages, filename, 595, 842);
-  const previewUrls = pages.map((c) => c.toDataURL('image/jpeg', 0.94));
+  const previewUrls = pages.map((c) => c.toDataURL('image/jpeg', 0.85));
+  // Liberar buffers de canvas en memoria (crítico en iPhone PWA)
+  for (const c of pages) {
+    c.width = 0;
+    c.height = 0;
+  }
   return { file, previewUrls };
 }
 

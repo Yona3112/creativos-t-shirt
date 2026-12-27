@@ -343,7 +343,7 @@ export default function App() {
             </Button>
           </form>
           <p className="mt-6 text-center text-[11px] font-medium text-slate-400">
-            © 2026 Creativos Gift Shop • Sistema Unificado v2.5
+            © 2026 Creativos Gift Shop • Sistema Unificado v2.6
           </p>
         </Card>
         <ToastContainer />

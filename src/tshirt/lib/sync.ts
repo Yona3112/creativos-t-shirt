@@ -88,26 +88,45 @@ export function firebasePairingLink(cfg: FirebaseConfig): string {
   return `${location.origin}${location.pathname}#conectar=${token}`;
 }
 
-/** Lee el hash de emparejamiento, guarda la conexión y limpia la URL. */
+/** Lee el hash de emparejamiento, solicita confirmación explícita y limpia la URL. */
 export function consumePairingHash(): boolean {
   const m = location.hash.match(/conectar=([A-Za-z0-9_-]+)/);
   if (!m) return false;
+  // Limpiar siempre el hash de inmediato para evitar fugas en historial/Referer
+  history.replaceState(null, '', location.pathname + location.search);
   try {
     const rawObj = JSON.parse(b64urlDecode(m[1])) as { u?: string; k?: string; fb?: FirebaseConfig };
     if (rawObj.fb && rawObj.fb.apiKey && rawObj.fb.projectId) {
+      const pid = String(rawObj.fb.projectId).trim();
+      if (!/^[a-z0-9-]{4,64}$/.test(pid)) return false;
+      const ok =
+        typeof window === 'undefined' ||
+        window.confirm(
+          `Este enlace quiere conectar tu dispositivo al proyecto Firebase "${pid}". ¿Confirmas que el enlace proviene de tu administrador?`
+        );
+      if (!ok) return false;
       localStorage.setItem('cgs_firebase', JSON.stringify(rawObj.fb));
-      history.replaceState(null, '', location.pathname + location.search);
       return true;
     }
-    if (rawObj.u && rawObj.k && /^https:\/\//.test(rawObj.u)) {
+    if (rawObj.u && rawObj.k && /^https:\/\/[a-z0-9.-]+/i.test(rawObj.u)) {
+      let host = '';
+      try {
+        host = new URL(rawObj.u).hostname;
+      } catch {
+        return false;
+      }
+      const ok =
+        typeof window === 'undefined' ||
+        window.confirm(
+          `Este enlace quiere conectar tu sincronización al servidor "${host}". ¿Confirmas que el enlace es de confianza?`
+        );
+      if (!ok) return false;
       saveConfig({ url: rawObj.u, key: rawObj.k });
-      history.replaceState(null, '', location.pathname + location.search);
       return true;
     }
   } catch {
     /* enlace inválido */
   }
-  history.replaceState(null, '', location.pathname + location.search);
   return false;
 }
 

@@ -5,7 +5,7 @@ import { folioLabel } from '../lib/ids';
 import { money } from '../lib/money';
 import { deleteOrder, orderStockReturnCount, patchOrder, setOrderStatus } from '../lib/actions';
 import { downloadImageUrl } from '../lib/csv';
-import { printDailyOrdersReport } from '../lib/printReports';
+import { compareShirtSize, printDailyOrdersReport, resolveOrderItemDesign } from '../lib/printReports';
 import { ColorDot, Confirm, Empty, PhotoViewer, toast, usePhoto } from '../components/ui';
 import { WorkshopPdfModal } from '../components/WorkshopPdfModal';
 
@@ -14,6 +14,7 @@ export default function Workshop() {
   const [viewer, setViewer] = useState<string | null>(null);
   const [pdfModal, setPdfModal] = useState<{ orders: Order[]; title: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Order | null>(null);
+  const [lastFinished, setLastFinished] = useState<{ id: string; folio: number } | null>(null);
 
   const queue = useMemo(
     () =>
@@ -47,29 +48,57 @@ export default function Workshop() {
         }
       }
     }
-    const SIZE_ORDER = ['2XS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', 'XXL', '3XL', 'XXXL', '4XL'];
-    const sizeRank = (sz: string) => {
-      const idx = SIZE_ORDER.indexOf((sz || '').trim().toUpperCase());
-      return idx >= 0 ? idx : 999;
-    };
     const list = Array.from(map.values()).sort(
       (a, b) =>
         a.brandName.localeCompare(b.brandName) ||
         a.colorName.localeCompare(b.colorName) ||
-        sizeRank(a.size) - sizeRank(b.size) ||
-        a.size.localeCompare(b.size)
+        compareShirtSize(a.size, b.size)
     );
     return { list, totalUnits };
   }, [queue]);
 
   const catalogDesigns = state.catalogDesigns || [];
 
+  const undoBanner = lastFinished ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-900">
+      <span>✅ {folioLabel(lastFinished.folio)} pasó a Envío.</span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            const err = setOrderStatus(lastFinished.id, 'en_produccion');
+            if (err) return toast(err, 'error');
+            toast(`${folioLabel(lastFinished.folio)} regresó a Cola de Taller`, 'info');
+            setLastFinished(null);
+          }}
+          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-800 active:scale-95"
+        >
+          ↩ Deshacer
+        </button>
+        <button
+          type="button"
+          onClick={() => setLastFinished(null)}
+          className="rounded-lg px-2 py-1 text-emerald-700 hover:bg-emerald-100"
+          aria-label="Cerrar aviso"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (queue.length === 0) {
-    return <Empty icon="🔨" text="Sin pedidos en producción" />;
+    return (
+      <div className="space-y-3">
+        {undoBanner}
+        <Empty icon="🔨" text="Sin pedidos en producción" />
+      </div>
+    );
   }
 
   return (
     <div className="space-y-4">
+      {undoBanner}
       <div className="card flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 py-3">
         <div className="text-xs font-extrabold text-slate-700">
           🔨 {queue.length} pedido{queue.length === 1 ? '' : 's'} en cola de producción / taller
@@ -141,6 +170,7 @@ export default function Workshop() {
             })
           }
           onAskDelete={() => setConfirmDelete(order)}
+          onFinished={() => setLastFinished({ id: order.id, folio: order.folio })}
         />
       ))}
       <PhotoViewer src={viewer} onClose={() => setViewer(null)} />
@@ -193,13 +223,15 @@ function WorkshopCard({
   catalogDesigns,
   onZoom,
   onOpenPdf,
-  onAskDelete
+  onAskDelete,
+  onFinished
 }: {
   order: Order;
   catalogDesigns: CatalogDesign[];
   onZoom: (src: string) => void;
   onOpenPdf: () => void;
   onAskDelete: () => void;
+  onFinished: () => void;
 }) {
   const [editingNotes, setEditingNotes] = useState(false);
   const [notesDraft, setNotesDraft] = useState(order.notes || '');
@@ -207,11 +239,11 @@ function WorkshopCard({
   const finish = () => {
     const err = setOrderStatus(order.id, 'enviado');
     if (err) return toast(err, 'error');
+    onFinished();
     toast(`${folioLabel(order.folio)} enviado a despacho`);
   };
 
   const totalUnits = order.items.reduce((s, it) => s + it.qty, 0);
-  const anyItemHasOwnPhoto = order.items.some((it) => Boolean(it.photoId));
 
   return (
     <article className="card space-y-3 border border-slate-200/90 shadow-sm">
@@ -308,26 +340,14 @@ function WorkshopCard({
 
       <ul className="divide-y divide-slate-200/80 rounded-2xl border border-slate-200 bg-slate-50/60">
         {order.items.map((it) => {
-          const itemLooksPlain =
-            !it.photoId &&
-            !it.designId &&
-            !it.designName &&
-            !it.designCode &&
-            (order.items.length > 1 && anyItemHasOwnPhoto);
-          const fallbackPhotoId =
-            !itemLooksPlain && !anyItemHasOwnPhoto
-              ? order.photoId
-              : order.items.length === 1
-              ? order.photoId
-              : null;
+          const resolved = resolveOrderItemDesign(order, it);
           return (
             <WorkshopItemRow
               key={it.id}
               item={it}
+              resolved={resolved}
               folio={order.folio}
               catalogDesigns={catalogDesigns}
-              fallbackPhotoId={fallbackPhotoId}
-              fallbackPlacement={order.placement || null}
               onZoom={onZoom}
             />
           );
@@ -343,35 +363,37 @@ function WorkshopCard({
 
 function WorkshopItemRow({
   item,
+  resolved,
   folio,
   catalogDesigns,
-  fallbackPhotoId,
-  fallbackPlacement,
   onZoom
 }: {
   item: Order['items'][number];
+  resolved: ReturnType<typeof resolveOrderItemDesign>;
   folio: number;
   catalogDesigns: CatalogDesign[];
-  fallbackPhotoId: string | null;
-  fallbackPlacement: Order['placement'] | null;
   onZoom: (src: string) => void;
 }) {
   const matchedCatalog = useMemo(
     () =>
-      catalogDesigns.find(
-        (d) =>
-          !d.deleted &&
-          d.photoId &&
-          ((item.designId && d.id === item.designId) ||
-            (item.designCode && d.code && d.code.toLowerCase() === item.designCode.toLowerCase()) ||
-            (item.designName && d.name.toLowerCase() === item.designName.toLowerCase()))
-      ) || null,
-    [catalogDesigns, item.designId, item.designCode, item.designName]
+      resolved.hasPrint
+        ? catalogDesigns.find(
+            (d) =>
+              !d.deleted &&
+              d.photoId &&
+              ((resolved.designId && d.id === resolved.designId) ||
+                (resolved.designCode && d.code && d.code.toLowerCase() === resolved.designCode.toLowerCase()) ||
+                (resolved.designName && d.name.toLowerCase() === resolved.designName.toLowerCase()))
+          ) || null
+        : null,
+    [catalogDesigns, resolved.hasPrint, resolved.designId, resolved.designCode, resolved.designName]
   );
   // Priorizar el PNG maestro del catálogo (resolución original sin pérdida)
-  const photo = usePhoto(matchedCatalog?.photoId || item.photoId || fallbackPhotoId);
-  const effPlacement = item.placement || (photo ? fallbackPlacement : null);
-  const side = effPlacement === 'back' ? 'ESPALDA' : effPlacement ? 'FRENTE' : null;
+  const photo = usePhoto(
+    resolved.hasPrint ? matchedCatalog?.photoId || resolved.photoId || resolved.orderPhotoId : null
+  );
+  const effPlacement = resolved.hasPrint ? resolved.placement : null;
+  const side = effPlacement === 'back' ? 'ESPALDA' : effPlacement === 'pocket' ? 'BOLSILLO' : effPlacement ? 'FRENTE' : null;
 
   const handleDownloadPng = () => {
     if (!photo) return;

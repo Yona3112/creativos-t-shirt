@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, unified-ts-full]
 
+permissions:
+  contents: read
+
 jobs:
   web-typescript:
     name: Web PWA (TypeScript + Vite + Tests)

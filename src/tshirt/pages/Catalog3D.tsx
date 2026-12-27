@@ -472,81 +472,95 @@ export default function Catalog3D() {
   }
 
   return (
-    <div className="space-y-4 pb-6">
-      {/* Cabecera minimalista del Estudio 3D */}
-      <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-extrabold text-slate-900">Catálogo 3D</h2>
-            {brands.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-slate-100 p-1">
-                {brands.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => setBrandId(b.id)}
-                    className={`rounded-xl px-2.5 py-1 text-xs font-extrabold transition ${
-                      b.id === brand?.id
-                        ? 'bg-slate-900 text-white shadow-sm'
-                        : 'text-slate-700 hover:bg-white'
-                    }`}
-                  >
-                    {b.name}
-                  </button>
-                ))}
-              </div>
-            )}
+    <div className="space-y-3.5 pb-6">
+      {/* Barra moderna de acciones del Catálogo 3D (sin tarjeta anidada ni título duplicado) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {brands.length > 1 ? (
+          <div className="inline-flex items-center gap-1 rounded-full bg-white p-1 shadow-sm ring-1 ring-slate-900/[0.06]">
+            {brands.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setBrandId(b.id)}
+                className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                  b.id === brand?.id
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {b.name}
+              </button>
+            ))}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
-              onClick={() => handlePreviewTheme(activeCampaign)}
-            >
-              Vista Cliente
-            </button>
-            <button
-              type="button"
-              className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
-              onClick={handleShareLink}
-            >
-              Copiar Enlace
-            </button>
-            <button
-              type="button"
-              className="rounded-full bg-[#25D366] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1ebe5b]"
-              onClick={handleShareWhatsApp}
-            >
-              {activeCampaign !== 'all' ? `WhatsApp · ${activeCampaign}` : 'WhatsApp'}
-            </button>
-            <button
-              type="button"
-              className="rounded-full bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-              onClick={async () => {
-                const res = purgeGarbageData();
-                const syncStats = await syncLiveCatalogSnapshot();
-                const cleaned =
-                  res.removedBrands +
-                  res.removedColors +
-                  res.removedDesigns +
-                  res.compactedMovements;
-                const notes: string[] = [];
-                if (cleaned > 0) notes.push(`${cleaned} duplicados limpios`);
-                if (syncStats.uploadedPreviews > 0) {
-                  notes.push(`${syncStats.uploadedPreviews} optimizados para móvil`);
-                }
-                toast(
-                  notes.length > 0
-                    ? `Catálogo sincronizado (${notes.join(', ')})`
-                    : 'Catálogo sincronizado y optimizado',
-                  'ok'
-                );
-              }}
-            >
-              🔄 Sincronizar
-            </button>
+        ) : (
+          <div className="hidden sm:flex items-center gap-2 text-xs font-semibold text-slate-500">
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span>Estudio en vivo · {brand?.name || 'Catálogo'}</span>
           </div>
+        )}
+
+        <div className="grid w-full grid-cols-4 gap-1.5 sm:flex sm:w-auto sm:items-center">
+          <button
+            type="button"
+            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 shadow-sm ring-1 ring-slate-900/[0.07] transition hover:bg-slate-50 active:scale-[0.97] sm:rounded-full sm:px-3.5 sm:text-xs"
+            onClick={() => handlePreviewTheme(activeCampaign)}
+            title="Ver tienda como cliente"
+          >
+            <i className="fas fa-eye text-[11px] text-slate-500" />
+            <span className="truncate">Cliente</span>
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 shadow-sm ring-1 ring-slate-900/[0.07] transition hover:bg-slate-50 active:scale-[0.97] sm:rounded-full sm:px-3.5 sm:text-xs"
+            onClick={handleShareLink}
+            title="Copiar enlace de la tienda"
+          >
+            <i className="fas fa-link text-[11px] text-slate-500" />
+            <span className="truncate">Enlace</span>
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-500/12 px-2.5 py-2 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-500/25 transition hover:bg-emerald-500/20 active:scale-[0.97] sm:rounded-full sm:px-3.5 sm:text-xs"
+            onClick={handleShareWhatsApp}
+            title="Compartir catálogo por WhatsApp"
+          >
+            <i className="fab fa-whatsapp text-sm text-emerald-600" />
+            <span className="truncate">
+              {activeCampaign !== 'all' ? activeCampaign : 'Enviar'}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-slate-900 px-2.5 py-2 text-[11px] font-bold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.97] sm:rounded-full sm:px-3.5 sm:text-xs"
+            onClick={async () => {
+              const res = purgeGarbageData();
+              const syncStats = await syncLiveCatalogSnapshot();
+              const cleaned =
+                res.removedBrands +
+                res.removedColors +
+                res.removedDesigns +
+                res.compactedMovements;
+              const notes: string[] = [];
+              if (cleaned > 0) notes.push(`${cleaned} duplicados limpios`);
+              if (syncStats.uploadedPreviews > 0) {
+                notes.push(`${syncStats.uploadedPreviews} optimizados para móvil`);
+              }
+              toast(
+                notes.length > 0
+                  ? `Catálogo sincronizado (${notes.join(', ')})`
+                  : 'Catálogo sincronizado y optimizado',
+                'ok'
+              );
+            }}
+            title="Sincronizar catálogo con la nube"
+          >
+            <i className="fas fa-sync-alt text-[11px]" />
+            <span className="truncate">Sync</span>
+          </button>
         </div>
+      </div>
+
+      <section className="overflow-hidden">
 
         <InteractiveShirt3D
           hex={activeColor?.hex || '#111827'}
@@ -1473,12 +1487,8 @@ export function CustomerCatalogView({
   };
 
   const effectiveOrderItems: CustomerCartItem[] = useMemo(() => {
-    const rawItems =
-      justAddedToCart && customerCart.length > 0
-        ? customerCart
-        : customerCart.length === 0
-        ? currentDraftItems
-        : currentDraftItems.reduce((acc, item) => mergeCartItems(acc, item, true), customerCart);
+    // Solo incluir prendas agregadas explícitamente al carrito (evita ítems fantasma al navegar diseños)
+    const rawItems = customerCart;
 
     const totalUnits = rawItems.reduce((sum, it) => sum + it.qty, 0);
     const applyVolume = wholesaleEnabled && totalUnits >= wholesaleMin;
@@ -1488,8 +1498,6 @@ export function CustomerCatalogView({
     }));
   }, [
     customerCart,
-    currentDraftItems,
-    justAddedToCart,
     wholesaleEnabled,
     wholesaleMin,
     baseCustomPrice,
