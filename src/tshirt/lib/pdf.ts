@@ -5,7 +5,12 @@ import { dayKey, fmtDate, fmtDateTime } from './time';
 import { downloadBlob } from './csv';
 import { STATUS_LABEL } from './actions';
 import { getState } from './store';
-import { lookupOrderDesignThumb, resolveOrderItemDesign, resolveOrderPhotosMap } from './printReports';
+import {
+  compareShirtSize,
+  groupOrderItemsForWorkshop,
+  lookupOrderDesignThumb,
+  resolveOrderPhotosMap
+} from './printReports';
 
 const WIN_ANSI_MAP: Record<number, number> = {
   0x2013: 0x96, // –
@@ -301,9 +306,9 @@ export async function renderCatalogOrderCardCanvas(
   input: CatalogOrderCardInput
 ): Promise<HTMLCanvasElement> {
   const multiItems = input.items && input.items.length > 1 ? input.items : null;
-  const visibleRows = multiItems ? multiItems.slice(0, 6) : [];
-  const extraRows = multiItems && multiItems.length > 6 ? multiItems.length - 6 : 0;
-  const rowH = 148;
+  const visibleRows = multiItems ? multiItems.slice(0, 10) : [];
+  const extraRows = multiItems && multiItems.length > 10 ? multiItems.length - 10 : 0;
+  const rowH = 144;
   const multiBlockH = multiItems
     ? visibleRows.length * rowH + (extraRows > 0 ? 34 : 0) + 18
     : 296;
@@ -758,9 +763,11 @@ function wrapCanvasTextByWidth(ctx: CanvasRenderingContext2D, text: string, maxW
 }
 
 /**
- * Genera el PDF multipágina de Orden de Taller / Pedidos del Día con miniaturas
- * de los diseños sobre el color de camisa, tallas, notas de producción y saldo.
- * Funciona 100% offline/PWA sin depender de window.open ni de diálogos del navegador.
+ * Genera el PDF multipágina de Orden de Taller / Pedidos del Día en formato compacto y claro:
+ * - Agrupa tallas del mismo color + diseño + ubicación con 1 sola miniatura nítida y chips de talla (XS → 3XL).
+ * - Usa rejilla de 2 columnas cuando un pedido tiene 2+ diseños/colores para aprovechar la hoja sin desperdicio.
+ * - Incluye barra compacta "Sacar de Estante" arriba cuando hay 2+ pedidos.
+ * - Funciona 100% offline/PWA y libera memoria canvas al terminar (seguro en iPhone).
  */
 export async function buildWorkshopOrdersPdfFile(
   rawOrders: Order[],
@@ -784,99 +791,224 @@ export async function buildWorkshopOrdersPdfFile(
 
   const W = 900;
   const H = 1272;
-  const M = 36;
+  const M = 24;
+  const BOTTOM_LIMIT = H - 30;
+  const cardW = W - M * 2;
   // Escala adaptativa para evitar que PDFs con muchos pedidos superen el límite de memoria canvas en iPhone PWA
-  const PX = targetOrders.length > 6 ? 1.6 : targetOrders.length > 3 ? 2.0 : 2.2;
+  const PX = targetOrders.length > 8 ? 1.6 : targetOrders.length > 4 ? 1.9 : 2.1;
   const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
 
   const pages: HTMLCanvasElement[] = [];
 
   const createPage = (pageNum: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; y: number } => {
     const canvas = document.createElement('canvas');
-    canvas.width = W * PX;
-    canvas.height = H * PX;
+    canvas.width = Math.round(W * PX);
+    canvas.height = Math.round(H * PX);
     const ctx = canvas.getContext('2d')!;
     ctx.scale(PX, PX);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
-    ctx.fillStyle = '#F5F5F7';
+    ctx.fillStyle = '#F5F6FA';
     ctx.fillRect(0, 0, W, H);
 
-    // Cabecera superior tipo Apple
+    // Cabecera superior compacta (54px pág 1, 38px siguientes) para maximizar espacio útil
+    const barH = pageNum === 1 ? 54 : 38;
     ctx.fillStyle = '#0F172A';
-    drawRoundedRect(ctx, M, M, W - M * 2, pageNum === 1 ? 86 : 58, 18);
+    drawRoundedRect(ctx, M, M, cardW, barH, 14);
     ctx.fill();
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 ${pageNum === 1 ? 22 : 17}px ${FONT}`;
-    ctx.fillText(settings.storeName || 'Creativos Gift Shop', M + 20, M + (pageNum === 1 ? 36 : 36));
+    ctx.font = `800 ${pageNum === 1 ? 18 : 14}px ${FONT}`;
+    ctx.fillText(settings.storeName || 'Creativos Gift Shop', M + 16, M + (pageNum === 1 ? 24 : 24));
 
     if (pageNum === 1) {
       ctx.fillStyle = '#94A3B8';
-      ctx.font = `600 13px ${FONT}`;
-      ctx.fillText(title, M + 20, M + 62);
+      ctx.font = `600 12px ${FONT}`;
+      ctx.fillText(title, M + 16, M + 43);
     }
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#38BDF8';
-    ctx.font = `700 13px ${FONT}`;
-    ctx.fillText(fmtDateTime(Date.now()), W - M - 20, M + (pageNum === 1 ? 36 : 36));
+    ctx.font = `700 12px ${FONT}`;
+    ctx.fillText(fmtDateTime(Date.now()), W - M - 16, M + (pageNum === 1 ? 24 : 24));
     if (pageNum === 1) {
       ctx.fillStyle = '#E2E8F0';
       const units = targetOrders.reduce((s, o) => s + o.items.reduce((a, b) => a + b.qty, 0), 0);
-      ctx.fillText(`${targetOrders.length} pedido(s) · ${units} prenda(s)`, W - M - 20, M + 62);
+      ctx.fillText(`${targetOrders.length} pedido(s) · ${units} prenda(s)`, W - M - 16, M + 43);
     }
     ctx.textAlign = 'left';
 
     pages.push(canvas);
-    return { canvas, ctx, y: M + (pageNum === 1 ? 104 : 74) };
+    return { canvas, ctx, y: M + barH + 10 };
   };
 
   let cur = createPage(1);
 
   if (targetOrders.length === 0) {
     cur.ctx.fillStyle = '#FFFFFF';
-    drawRoundedRect(cur.ctx, M, cur.y, W - M * 2, 120, 20);
+    drawRoundedRect(cur.ctx, M, cur.y, cardW, 110, 16);
     cur.ctx.fill();
     cur.ctx.fillStyle = '#64748B';
-    cur.ctx.font = `700 16px ${FONT}`;
+    cur.ctx.font = `700 15px ${FONT}`;
     cur.ctx.textAlign = 'center';
-    cur.ctx.fillText('No hay pedidos activos para exportar', W / 2, cur.y + 66);
+    cur.ctx.fillText('No hay pedidos activos para exportar', W / 2, cur.y + 60);
     cur.ctx.textAlign = 'left';
   }
 
+  // Barra compacta "SACAR DE ESTANTE" solo cuando hay 2+ pedidos (ayuda a preparar todas las camisas de un viaje)
+  if (targetOrders.length > 1) {
+    const shelfMap = new Map<
+      string,
+      { brandName: string; colorName: string; colorHex: string; size: string; qty: number }
+    >();
+    let totalAllUnits = 0;
+    for (const o of targetOrders) {
+      for (const it of o.items) {
+        totalAllUnits += it.qty;
+        const sk = `${it.brandName}|${it.colorName}|${it.size}`;
+        const prev = shelfMap.get(sk);
+        if (prev) prev.qty += it.qty;
+        else {
+          shelfMap.set(sk, {
+            brandName: it.brandName,
+            colorName: it.colorName,
+            colorHex: it.colorHex || '#111827',
+            size: it.size,
+            qty: it.qty
+          });
+        }
+      }
+    }
+    const shelfList = Array.from(shelfMap.values()).sort(
+      (a, b) =>
+        a.brandName.localeCompare(b.brandName) ||
+        a.colorName.localeCompare(b.colorName) ||
+        compareShirtSize(a.size, b.size)
+    );
+
+    if (shelfList.length > 0) {
+      const ctx = cur.ctx;
+      ctx.font = `700 11px ${FONT}`;
+      // Calcular distribución de chips en filas
+      const padX = 12;
+      const chipH = 22;
+      const chipGap = 6;
+      const maxX = M + cardW - padX;
+      let cx = M + padX;
+      let rows = 1;
+      const placed: { item: (typeof shelfList)[number]; x: number; row: number; w: number; sizeW: number }[] = [];
+      for (const p of shelfList) {
+        const labelTxt = `${p.qty}× ${p.colorName}`;
+        const labelW = ctx.measureText(labelTxt).width;
+        const sizeW = Math.max(22, ctx.measureText(p.size).width + 10);
+        const w = 18 + labelW + 6 + sizeW + 6;
+        if (cx + w > maxX && cx > M + padX) {
+          cx = M + padX;
+          rows += 1;
+        }
+        placed.push({ item: p, x: cx, row: rows - 1, w, sizeW });
+        cx += w + chipGap;
+      }
+
+      const boxH = 26 + rows * (chipH + 5) + 6;
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRect(ctx, M, cur.y, cardW, boxH, 12);
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.stroke();
+
+      ctx.fillStyle = '#334155';
+      ctx.font = `800 10.5px ${FONT}`;
+      ctx.fillText(`SACAR DE ESTANTE (${totalAllUnits} camisas en ${targetOrders.length} pedidos)`, M + 12, cur.y + 17);
+
+      const chipsTop = cur.y + 25;
+      for (const c of placed) {
+        const cy = chipsTop + c.row * (chipH + 5);
+        ctx.fillStyle = '#F8FAFC';
+        drawRoundedRect(ctx, c.x, cy, c.w, chipH, 7);
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(c.x + 10, cy + chipH / 2, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = c.item.colorHex;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(15,23,42,0.25)';
+        ctx.stroke();
+
+        ctx.fillStyle = '#0F172A';
+        ctx.font = `700 11px ${FONT}`;
+        ctx.fillText(`${c.item.qty}× ${c.item.colorName}`, c.x + 18, cy + 15);
+
+        const sx = c.x + c.w - c.sizeW - 4;
+        ctx.fillStyle = '#0F172A';
+        drawRoundedRect(ctx, sx, cy + 3, c.sizeW, chipH - 6, 4);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 10px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(c.item.size, sx + c.sizeW / 2, cy + 14.5);
+        ctx.textAlign = 'left';
+      }
+
+      cur.y += boxH + 10;
+    }
+  }
+
   for (const o of targetOrders) {
-    // Calcular dimensiones estimadas de la tarjeta del pedido
+    const groups = groupOrderItemsForWorkshop(o);
+    const useGrid = groups.length >= 2;
+    const gridRowsCount = useGrid ? Math.ceil(groups.length / 2) : Math.max(1, groups.length);
+
     const measureCtx = cur.ctx;
-    measureCtx.font = `600 13px ${FONT}`;
-    const noteLines = o.notes ? wrapCanvasTextByWidth(measureCtx, `Nota taller: ${o.notes}`, W - M * 2 - 44).slice(0, 4) : [];
-    const addrLine = o.shipTo.address?.trim() ? `Entrega: ${o.shipTo.address.trim()}` : 'Entrega / Recoge en tienda';
-    const addrLines = wrapCanvasTextByWidth(measureCtx, addrLine, W - M * 2 - 44).slice(0, 2);
+    measureCtx.font = `600 11.5px ${FONT}`;
+    const clientSummaryParts = [
+      o.shipTo.name || 'Consumidor Final',
+      o.shipTo.phone ? `Tel: ${o.shipTo.phone}` : '',
+      o.shipTo.address?.trim() ? o.shipTo.address.trim() : 'Recoge en tienda',
+      o.carrier || o.trackingNumber
+        ? `${o.carrier || 'Envío'}${o.trackingNumber ? ` (${o.trackingNumber})` : ''}`
+        : ''
+    ].filter(Boolean);
+    const clientLines = wrapCanvasTextByWidth(measureCtx, clientSummaryParts.join('  ·  '), cardW - 28).slice(0, 2);
 
-    const headH = 54;
-    const clientH = 52 + addrLines.length * 18 + (noteLines.length > 0 ? 18 + noteLines.length * 18 : 0);
-    const rowH = 196;
-    const totalCardH = headH + clientH + o.items.length * rowH + 22;
+    measureCtx.font = `700 11.5px ${FONT}`;
+    const noteLines = o.notes
+      ? wrapCanvasTextByWidth(measureCtx, `Nota taller: ${o.notes}`, cardW - 36).slice(0, 3)
+      : [];
 
-    if (cur.y + Math.min(totalCardH, headH + clientH + rowH + 24) > H - M - 28) {
+    const headH = 38;
+    const clientH = 10 + clientLines.length * 16 + (noteLines.length > 0 ? 12 + noteLines.length * 16 + 6 : 4);
+    const cellH = useGrid ? 124 : 118;
+    const rowGap = 8;
+    const itemsBlockH = gridRowsCount * cellH + Math.max(0, gridRowsCount - 1) * rowGap + 14;
+    const orderFullH = headH + clientH + itemsBlockH;
+
+    // Salto de página inteligente: si el pedido completo cabe en una hoja nueva pero no en lo que resta, pasar entero
+    const usableFreshPageH = BOTTOM_LIMIT - (M + 38 + 10);
+    if (orderFullH <= usableFreshPageH && cur.y + orderFullH > BOTTOM_LIMIT) {
+      cur = createPage(pages.length + 1);
+    } else if (cur.y + headH + clientH + cellH + 14 > BOTTOM_LIMIT) {
       cur = createPage(pages.length + 1);
     }
 
     const drawOrderHeaderAndClient = (ctx: CanvasRenderingContext2D, startY: number, isCont = false): number => {
-      const cardW = W - M * 2;
-      // Fondo cabecera
+      const topH = headH + (isCont ? 0 : clientH);
       ctx.fillStyle = '#FFFFFF';
-      drawRoundedRect(ctx, M, startY, cardW, headH + (isCont ? 0 : clientH), 18);
+      drawRoundedRect(ctx, M, startY, cardW, topH, 12);
       ctx.fill();
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.2;
       ctx.strokeStyle = '#CBD5E1';
       ctx.stroke();
 
       ctx.save();
-      drawRoundedRect(ctx, M, startY, cardW, headH, 18);
+      drawRoundedRect(ctx, M, startY, cardW, headH, 12);
       ctx.clip();
-      ctx.fillStyle = '#F8FAFC';
+      ctx.fillStyle = '#F1F5F9';
       ctx.fillRect(M, startY, cardW, headH);
       ctx.restore();
 
@@ -887,23 +1019,31 @@ export async function buildWorkshopOrdersPdfFile(
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // Folio y Trabajo
+      // Folio + Trabajo + Estado + Prendas
       ctx.fillStyle = '#0F172A';
-      ctx.font = `900 18px ${FONT}`;
-      ctx.fillText(folioLabel(o.folio) + (isCont ? ' (cont.)' : ''), M + 18, startY + 33);
+      ctx.font = `900 15.5px ${FONT}`;
+      const folioTxt = folioLabel(o.folio) + (isCont ? ' (cont.)' : '');
+      ctx.fillText(folioTxt, M + 12, startY + 24);
+      const folioW = ctx.measureText(folioTxt).width;
 
-      ctx.fillStyle = '#E2E8F0';
       const workTxt = o.workType || 'DTF';
-      ctx.font = `700 12px ${FONT}`;
-      const workW = Math.min(200, ctx.measureText(workTxt).width + 22);
-      drawRoundedRect(ctx, M + 148, startY + 14, workW, 26, 13);
+      ctx.font = `800 10.5px ${FONT}`;
+      const workW = Math.min(180, ctx.measureText(workTxt).width + 18);
+      const workX = M + 20 + folioW;
+      ctx.fillStyle = '#0F172A';
+      drawRoundedRect(ctx, workX, startY + 9, workW, 20, 10);
       ctx.fill();
-      ctx.fillStyle = '#1E293B';
-      ctx.fillText(workTxt, M + 159, startY + 31);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(workTxt, workX + 9, startY + 23);
 
-      ctx.fillStyle = '#64748B';
-      ctx.font = `600 11px ${FONT}`;
-      ctx.fillText(STATUS_LABEL[o.status] || o.status, M + 158 + workW, startY + 31);
+      const orderUnits = o.items.reduce((s, it) => s + it.qty, 0);
+      ctx.fillStyle = '#475569';
+      ctx.font = `700 11px ${FONT}`;
+      ctx.fillText(
+        `${STATUS_LABEL[o.status] || o.status} · ${orderUnits} ${orderUnits === 1 ? 'prenda' : 'prendas'}`,
+        workX + workW + 10,
+        startY + 23
+      );
 
       // Estado de pago derecha
       const isPaid = o.balance <= 0;
@@ -911,194 +1051,285 @@ export async function buildWorkshopOrdersPdfFile(
       const payLabel = isPaid
         ? `PAGADO 100% · ${money(o.total)}`
         : isPendingStore
-        ? `PAGO PENDIENTE TIENDA · ${money(o.balance)}`
-        : `SALDO PENDIENTE · ${money(o.balance)}`;
-      ctx.font = `800 12px ${FONT}`;
-      const payW = ctx.measureText(payLabel).width + 22;
+        ? `COBRAR TIENDA · ${money(o.balance)}`
+        : `SALDO · ${money(o.balance)}`;
+      ctx.font = `800 11px ${FONT}`;
+      const payW = ctx.measureText(payLabel).width + 18;
       ctx.fillStyle = isPaid ? '#DCFCE7' : isPendingStore ? '#FEF3C7' : '#FEE2E2';
-      drawRoundedRect(ctx, M + cardW - payW - 14, startY + 13, payW, 28, 10);
+      drawRoundedRect(ctx, M + cardW - payW - 10, startY + 8, payW, 22, 8);
       ctx.fill();
       ctx.fillStyle = isPaid ? '#166534' : isPendingStore ? '#92400E' : '#991B1B';
       ctx.textAlign = 'right';
-      ctx.fillText(payLabel, M + cardW - 25, startY + 31);
+      ctx.fillText(payLabel, M + cardW - 19, startY + 23);
       ctx.textAlign = 'left';
 
-      if (isCont) return startY + headH + 8;
+      if (isCont) return startY + headH + 6;
 
-      let cy = startY + headH + 22;
-      ctx.fillStyle = '#0F172A';
-      ctx.font = `800 15px ${FONT}`;
-      const clientTitle = `Cliente: ${o.shipTo.name || 'Consumidor Final'}${o.shipTo.phone ? `   ·   Tel: ${o.shipTo.phone}` : ''}`;
-      ctx.fillText(clientTitle.slice(0, 74), M + 18, cy);
-
-      cy += 20;
-      ctx.fillStyle = '#334155';
-      ctx.font = `600 13px ${FONT}`;
-      for (const ln of addrLines) {
-        ctx.fillText(ln, M + 18, cy);
-        cy += 18;
+      let cy = startY + headH + 17;
+      ctx.fillStyle = '#1E293B';
+      ctx.font = `600 11.5px ${FONT}`;
+      for (const ln of clientLines) {
+        ctx.fillText(ln, M + 12, cy);
+        cy += 16;
       }
 
       if (noteLines.length > 0) {
-        cy += 4;
-        const nBoxH = noteLines.length * 18 + 14;
+        cy += 2;
+        const nBoxH = noteLines.length * 16 + 10;
         ctx.fillStyle = '#FEF3C7';
-        drawRoundedRect(ctx, M + 14, cy - 12, cardW - 28, nBoxH, 10);
+        drawRoundedRect(ctx, M + 10, cy - 11, cardW - 20, nBoxH, 8);
         ctx.fill();
         ctx.fillStyle = '#92400E';
-        ctx.font = `700 12.5px ${FONT}`;
+        ctx.font = `700 11.5px ${FONT}`;
         for (const nln of noteLines) {
-          ctx.fillText(nln, M + 24, cy + 4);
-          cy += 18;
+          ctx.fillText(nln, M + 18, cy + 3);
+          cy += 16;
         }
-        cy += 4;
       }
 
-      return startY + headH + clientH;
+      return startY + topH + 6;
     };
 
     let y = drawOrderHeaderAndClient(cur.ctx, cur.y, false);
 
-    for (let idx = 0; idx < o.items.length; idx++) {
-      const it = o.items[idx];
-      if (y + rowH > H - M - 26) {
-        cur = createPage(pages.length + 1);
-        y = drawOrderHeaderAndClient(cur.ctx, cur.y, true);
-      }
+    // Pre-decodificar imágenes de los grupos de este pedido
+    const groupImgs = await Promise.all(
+      groups.map(async (g) => {
+        if (!g.resolved.hasPrint) return null;
+        const src = lookupOrderDesignThumb(
+          {
+            photoId: g.resolved.photoId,
+            photoUrl: g.resolved.photoUrl,
+            designId: g.resolved.designId,
+            designCode: g.resolved.designCode,
+            designName: g.resolved.designName,
+            orderPhotoId: g.resolved.orderPhotoId
+          },
+          photoMap,
+          catalogDesigns
+        );
+        return getDecoded(src);
+      })
+    );
 
-      const ctx = cur.ctx;
-      const cardW = W - M * 2;
+    const drawItemTile = (
+      ctx: CanvasRenderingContext2D,
+      g: (typeof groups)[number],
+      img: HTMLImageElement | null,
+      x: number,
+      tileY: number,
+      tileW: number,
+      tileH: number,
+      isFullWidth: boolean
+    ) => {
       ctx.fillStyle = '#FFFFFF';
-      drawRoundedRect(ctx, M, y, cardW, rowH - 6, 14);
+      drawRoundedRect(ctx, x, tileY, tileW, tileH, 11);
       ctx.fill();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = '#E2E8F0';
+      ctx.strokeStyle = '#CBD5E1';
       ctx.stroke();
 
-      // Recuadro miniatura del diseño sobre color de camisa
-      const thumbSize = 176;
-      const tx = M + 10;
-      const ty = y + 7;
-      ctx.fillStyle = it.colorHex || '#1A1A1C';
-      drawRoundedRect(ctx, tx, ty, thumbSize, thumbSize, 12);
+      // Miniatura nítida del diseño sobre el color de tela
+      const thumbSize = tileH - 14;
+      const tx = x + 7;
+      const ty = tileY + 7;
+      ctx.fillStyle = g.colorHex || '#1A1A1C';
+      drawRoundedRect(ctx, tx, ty, thumbSize, thumbSize, 10);
       ctx.fill();
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.2;
       ctx.strokeStyle = 'rgba(15,23,42,0.18)';
       ctx.stroke();
 
-      const resolved = resolveOrderItemDesign(o, it);
-      const itemImgSrc = resolved.hasPrint
-        ? lookupOrderDesignThumb(
-            {
-              photoId: resolved.photoId,
-              photoUrl: resolved.photoUrl,
-              designId: resolved.designId,
-              designCode: resolved.designCode,
-              designName: resolved.designName,
-              orderPhotoId: resolved.orderPhotoId
-            },
-            photoMap,
-            catalogDesigns
-          )
-        : null;
-
-      const loadedImg = await getDecoded(itemImgSrc);
-      const hasPrint = resolved.hasPrint;
-
-      if (loadedImg) {
-        const pad = 10;
+      const hasPrint = g.resolved.hasPrint;
+      if (img) {
+        const pad = 7;
         const avail = thumbSize - pad * 2;
-        const sc = Math.min(avail / (loadedImg.naturalWidth || 1), avail / (loadedImg.naturalHeight || 1));
-        const dw = (loadedImg.naturalWidth || 1) * sc;
-        const dh = (loadedImg.naturalHeight || 1) * sc;
-        ctx.drawImage(loadedImg, tx + (thumbSize - dw) / 2, ty + (thumbSize - dh) / 2, dw, dh);
+        const sc = Math.min(avail / (img.naturalWidth || 1), avail / (img.naturalHeight || 1));
+        const dw = (img.naturalWidth || 1) * sc;
+        const dh = (img.naturalHeight || 1) * sc;
+        ctx.drawImage(img, tx + (thumbSize - dw) / 2, ty + (thumbSize - dh) / 2, dw, dh);
       } else {
         ctx.fillStyle = '#94A3B8';
-        ctx.font = `700 10px ${FONT}`;
+        ctx.font = `800 11px ${FONT}`;
         ctx.textAlign = 'center';
         ctx.fillText(hasPrint ? 'DISEÑO' : 'LISA', tx + thumbSize / 2, ty + thumbSize / 2 + 4);
         ctx.textAlign = 'left';
       }
 
-      // Meta de prenda
-      const mx = tx + thumbSize + 16;
+      const mx = tx + thumbSize + 12;
+      const rightReserve = isFullWidth ? 230 : 8;
+      const textMaxW = Math.max(120, tileW - (mx - x) - rightReserve);
+
+      // Fila 1: Color + Marca
       ctx.beginPath();
-      ctx.arc(mx + 8, y + 36, 8, 0, Math.PI * 2);
-      ctx.fillStyle = it.colorHex || '#111827';
+      ctx.arc(mx + 6, tileY + 21, 6, 0, Math.PI * 2);
+      ctx.fillStyle = g.colorHex || '#111827';
       ctx.fill();
       ctx.lineWidth = 1;
       ctx.strokeStyle = '#64748B';
       ctx.stroke();
 
       ctx.fillStyle = '#0F172A';
-      ctx.font = `800 17px ${FONT}`;
-      ctx.fillText(`${it.brandName} · ${it.colorName}`, mx + 22, y + 42);
+      ctx.font = `800 ${isFullWidth ? 15 : 13}px ${FONT}`;
+      const colorBrand = `${g.colorName} · ${g.brandName}`;
+      ctx.fillText(colorBrand.slice(0, isFullWidth ? 46 : 30), mx + 17, tileY + 25);
 
-      const designTitle = resolved.designLabel;
-      const rawPlace = resolved.placement;
-      const sideLabel = hasPrint
-        ? rawPlace === 'back'
-          ? '📍 ESPALDA (ATRÁS)'
-          : rawPlace === 'pocket'
-          ? '📍 BOLSILLO'
-          : '📍 FRENTE (PECHO)'
-        : 'SIN ESTAMPADO (LISA)';
-
+      // Fila 2: Nombre del diseño (hasta 2 líneas compactas)
       ctx.fillStyle = '#334155';
-      ctx.font = `700 15px ${FONT}`;
-      const designLines = wrapCanvasTextByWidth(ctx, designTitle, cardW - thumbSize - 190).slice(0, 2);
-      let dy = y + 72;
+      ctx.font = `700 ${isFullWidth ? 14 : 12.5}px ${FONT}`;
+      const designLines = wrapCanvasTextByWidth(ctx, g.resolved.designLabel, textMaxW).slice(0, 2);
+      let dy = tileY + (isFullWidth ? 48 : 44);
       for (const dln of designLines) {
         ctx.fillText(dln, mx, dy);
-        dy += 22;
+        dy += isFullWidth ? 18 : 15;
       }
 
-      const sideColorBg = hasPrint
+      // Fila 3: Píldora de ubicación de alto contraste
+      const rawPlace = g.resolved.placement;
+      const sideLabel = hasPrint
+        ? rawPlace === 'back'
+          ? 'ESPALDA (ATRÁS)'
+          : rawPlace === 'pocket'
+          ? 'BOLSILLO'
+          : 'FRENTE (PECHO)'
+        : 'SIN ESTAMPADO (LISA)';
+      const sideBg = hasPrint
         ? rawPlace === 'back'
           ? '#1D4ED8'
           : rawPlace === 'pocket'
           ? '#0F766E'
           : '#B45309'
         : '#E2E8F0';
-      ctx.fillStyle = sideColorBg;
-      drawRoundedRect(ctx, mx, y + 124, 210, 38, 10);
+      const manySizesInCol = !isFullWidth && g.sizes.length > 4;
+      const pillY = isFullWidth ? tileY + tileH - 34 : manySizesInCol ? tileY + 55 : tileY + 66;
+      ctx.font = `900 ${isFullWidth ? 12 : 10}px ${FONT}`;
+      const pillW = Math.min(textMaxW, ctx.measureText(sideLabel).width + 16);
+      ctx.fillStyle = sideBg;
+      drawRoundedRect(ctx, mx, pillY, pillW, isFullWidth ? 24 : 19, 6);
       ctx.fill();
       ctx.fillStyle = hasPrint ? '#FFFFFF' : '#475569';
-      ctx.font = `900 15px ${FONT}`;
       ctx.textAlign = 'center';
-      ctx.fillText(sideLabel, mx + 105, y + 148);
+      ctx.fillText(sideLabel, mx + pillW / 2, pillY + (isFullWidth ? 16 : 13.5));
       ctx.textAlign = 'left';
 
-      // Tarjeta grande de Talla y Cantidad a la derecha
-      const badgeW = 138;
-      const badgeH = 82;
-      const badgeX = M + cardW - badgeW - 14;
-      const badgeY = y + 54;
-      ctx.fillStyle = '#0F172A';
-      drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 14);
-      ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `900 20px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(`TALLA ${it.size}`, badgeX + badgeW / 2, badgeY + 34);
-      ctx.fillStyle = '#38BDF8';
-      ctx.font = `900 15px ${FONT}`;
-      ctx.fillText(`CANT: ${it.qty} ${it.qty === 1 ? 'UD' : 'UDS'}`, badgeX + badgeW / 2, badgeY + 62);
-      ctx.textAlign = 'left';
+      // Tallas y Cantidades ordenadas (XS → 3XL)
+      if (isFullWidth) {
+        // Bloque derecho grande y muy claro
+        const areaX = x + tileW - 224;
+        const areaW = 214;
+        if (g.sizes.length === 1) {
+          const sz = g.sizes[0];
+          const bw = 152;
+          const bh = 74;
+          const bx = x + tileW - bw - 12;
+          const by = tileY + (tileH - bh) / 2;
+          ctx.fillStyle = '#0F172A';
+          drawRoundedRect(ctx, bx, by, bw, bh, 12);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `900 19px ${FONT}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(`TALLA ${sz.size}`, bx + bw / 2, by + 31);
+          ctx.fillStyle = '#38BDF8';
+          ctx.font = `900 14px ${FONT}`;
+          ctx.fillText(`CANT: ${sz.qty} ${sz.qty === 1 ? 'UD' : 'UDS'}`, bx + bw / 2, by + 56);
+          ctx.textAlign = 'left';
+        } else {
+          ctx.fillStyle = '#475569';
+          ctx.font = `800 10.5px ${FONT}`;
+          ctx.fillText(`TALLAS (${g.totalQty} uds):`, areaX, tileY + 24);
+          let sx = areaX;
+          let sy = tileY + 34;
+          ctx.font = `900 13px ${FONT}`;
+          for (const sz of g.sizes) {
+            const txt = `${sz.size} × ${sz.qty}`;
+            const sw = Math.max(54, ctx.measureText(txt).width + 16);
+            if (sx + sw > areaX + areaW && sx > areaX) {
+              sx = areaX;
+              sy += 30;
+            }
+            ctx.fillStyle = '#0F172A';
+            drawRoundedRect(ctx, sx, sy, sw, 25, 7);
+            ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.textAlign = 'center';
+            ctx.fillText(txt, sx + sw / 2, sy + 17);
+            ctx.textAlign = 'left';
+            sx += sw + 6;
+          }
+        }
+      } else {
+        // Modo 2 columnas: chips de talla oscuros nítidos (envuelve a 2 filas si hay 5+ tallas, nunca omite ninguna)
+        let sx = mx;
+        const maxChipX = x + tileW - 8;
+        const chipH = manySizesInCol ? 19 : 22;
+        let sy = manySizesInCol ? tileY + tileH - 44 : tileY + tileH - 29;
+        ctx.font = `900 ${manySizesInCol ? 10 : 11.5}px ${FONT}`;
+        for (const sz of g.sizes) {
+          const txt = `${sz.size}×${sz.qty}`;
+          const sw = Math.max(manySizesInCol ? 38 : 44, ctx.measureText(txt).width + 11);
+          if (sx + sw > maxChipX && sx > mx) {
+            sx = mx;
+            sy += chipH + 3;
+          }
+          ctx.fillStyle = '#0F172A';
+          drawRoundedRect(ctx, sx, sy, sw, chipH, 5);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.fillText(txt, sx + sw / 2, sy + (manySizesInCol ? 13 : 15));
+          ctx.textAlign = 'left';
+          sx += sw + 4;
+        }
+      }
+    };
 
-      y += rowH;
+    if (!useGrid) {
+      for (let i = 0; i < groups.length; i++) {
+        if (y + cellH > BOTTOM_LIMIT) {
+          cur = createPage(pages.length + 1);
+          y = drawOrderHeaderAndClient(cur.ctx, cur.y, true);
+        }
+        drawItemTile(cur.ctx, groups[i], groupImgs[i], M, y, cardW, cellH, true);
+        y += cellH + rowGap;
+      }
+    } else {
+      const colGap = 10;
+      const colW = (cardW - colGap) / 2;
+      for (let rowIdx = 0; rowIdx < gridRowsCount; rowIdx++) {
+        if (y + cellH > BOTTOM_LIMIT) {
+          cur = createPage(pages.length + 1);
+          y = drawOrderHeaderAndClient(cur.ctx, cur.y, true);
+        }
+        const leftIdx = rowIdx * 2;
+        const rightIdx = leftIdx + 1;
+        drawItemTile(cur.ctx, groups[leftIdx], groupImgs[leftIdx], M, y, colW, cellH, false);
+        if (rightIdx < groups.length) {
+          drawItemTile(
+            cur.ctx,
+            groups[rightIdx],
+            groupImgs[rightIdx],
+            M + colW + colGap,
+            y,
+            colW,
+            cellH,
+            false
+          );
+        }
+        y += cellH + rowGap;
+      }
     }
 
-    cur.y = y + 14;
+    cur.y = y + 8;
   }
 
   // Numeración de pie de página
   pages.forEach((canvas, idx) => {
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#64748B';
-    ctx.font = `600 11px ${FONT}`;
+    ctx.font = `600 10.5px ${FONT}`;
     ctx.textAlign = 'center';
-    ctx.fillText(`Página ${idx + 1} de ${pages.length} · ${settings.storeName}`, W / 2, H - 14);
+    ctx.fillText(`Página ${idx + 1} de ${pages.length} · ${settings.storeName}`, W / 2, H - 10);
     ctx.textAlign = 'left';
   });
 

@@ -1328,6 +1328,33 @@ test('35. Ola 4 Seguridad MCP: adjust_pos_stock bloquea path traversal en produc
   assert.ok(String(res.error.message).toLowerCase().includes('productid inválido'));
 });
 
+test('36. PDF Taller compacto: agrupa tallas del mismo color+diseño+ubicación y separa camisas lisas u otros diseños', async () => {
+  const { groupOrderItemsForWorkshop } = await import('../src/tshirt/lib/printReports');
+  const order: any = {
+    workType: 'DTF',
+    placement: 'back',
+    photoId: 'p-gallo',
+    designId: 'd1',
+    designCode: 'D-01',
+    designName: 'Gallo',
+    items: [
+      { id: '1', brandName: 'Bella+Canvas', colorName: 'Negro', colorHex: '#111111', size: 'XL', qty: 1, designId: 'd1', designCode: 'D-01', designName: 'Gallo', photoId: 'p-gallo', placement: 'back' },
+      { id: '2', brandName: 'Bella+Canvas', colorName: 'Negro', colorHex: '#111111', size: 'S', qty: 2, designId: 'd1', designCode: 'D-01', designName: 'Gallo', photoId: 'p-gallo', placement: 'back' },
+      { id: '3', brandName: 'Bella+Canvas', colorName: 'Negro', colorHex: '#111111', size: 'M', qty: 3, designId: 'd1', designCode: 'D-01', designName: 'Gallo', photoId: 'p-gallo', placement: 'back' },
+      { id: '4', brandName: 'Bella+Canvas', colorName: 'Blanco', colorHex: '#FFFFFF', size: 'M', qty: 1 } // Camisa lisa en pedido mixto
+    ]
+  };
+  const groups = groupOrderItemsForWorkshop(order);
+  assert.equal(groups.length, 2, 'Debe consolidar las 3 tallas del mismo diseño en 1 tarjeta y dejar la camisa lisa aparte');
+  assert.equal(groups[0].totalQty, 6);
+  assert.deepEqual(
+    groups[0].sizes.map((s) => `${s.size}x${s.qty}`),
+    ['Sx2', 'Mx3', 'XLx1']
+  );
+  assert.equal(groups[1].resolved.hasPrint, false);
+  assert.equal(groups[1].colorName, 'Blanco');
+});
+
 
 
 

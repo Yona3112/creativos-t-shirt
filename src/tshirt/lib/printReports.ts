@@ -632,9 +632,72 @@ export function resolveOrderItemDesign(
   };
 }
 
+export interface WorkshopItemGroup {
+  key: string;
+  brandName: string;
+  colorName: string;
+  colorHex: string;
+  resolved: ResolvedItemDesign;
+  sizes: { size: string; qty: number }[];
+  totalQty: number;
+}
+
 /**
- * Imprime los Pedidos del Día (o lista filtrada) en diseño minimalista estilo Apple,
- * mostrando miniatura de cada diseño sobre el color de camisa para que Taller entienda al instante.
+ * Agrupa prendas idénticas dentro de un pedido (misma marca, color, diseño y ubicación)
+ * para mostrar 1 sola miniatura nítida con todas sus tallas ordenadas (XS → 3XL),
+ * ahorrando espacio y facilitando la lectura en Taller.
+ */
+export function groupOrderItemsForWorkshop(
+  order: Pick<Order, 'items' | 'photoId' | 'designId' | 'designCode' | 'designName' | 'placement' | 'workType'>
+): WorkshopItemGroup[] {
+  const map = new Map<string, WorkshopItemGroup>();
+  for (const it of order.items || []) {
+    const resolved = resolveOrderItemDesign(order, it);
+    const designKey = resolved.hasPrint
+      ? [
+          resolved.designId || '',
+          resolved.designCode || '',
+          resolved.designName || '',
+          resolved.photoId || '',
+          resolved.photoUrl || '',
+          resolved.placement || 'center'
+        ].join('|')
+      : '__PLAIN__';
+    const gKey = `${it.brandName}|${it.colorName}|${it.colorHex || ''}|${designKey}`;
+    const prev = map.get(gKey);
+    if (prev) {
+      prev.totalQty += it.qty;
+      const existingSize = prev.sizes.find(
+        (s) => s.size.trim().toUpperCase() === (it.size || '').trim().toUpperCase()
+      );
+      if (existingSize) {
+        existingSize.qty += it.qty;
+      } else {
+        prev.sizes.push({ size: it.size, qty: it.qty });
+      }
+    } else {
+      map.set(gKey, {
+        key: gKey,
+        brandName: it.brandName,
+        colorName: it.colorName,
+        colorHex: it.colorHex || '#1A1A1C',
+        resolved,
+        sizes: [{ size: it.size, qty: it.qty }],
+        totalQty: it.qty
+      });
+    }
+  }
+  const groups = Array.from(map.values());
+  for (const g of groups) {
+    g.sizes.sort((a, b) => compareShirtSize(a.size, b.size));
+  }
+  return groups;
+}
+
+/**
+ * Imprime los Pedidos del Día (o lista filtrada) en diseño compacto y claro para Taller:
+ * agrupa tallas del mismo diseño/color con miniatura nítida y rejilla 2 columnas para caber
+ * en la menor cantidad de hojas posible sin perder claridad visual.
  */
 export function printDailyOrdersReport(
   orders: Order[],
@@ -654,71 +717,34 @@ export function printDailyOrdersReport(
     let totalPending = 0;
     let totalUnits = 0;
 
-    // Agrupación para picking/taller por Marca + Color + Talla + Diseño + Imagen
-    const pickingMap = new Map<
+    // Resumen compacto de camisas en blanco a sacar de estante (solo cuando hay 2+ pedidos)
+    const shelfMap = new Map<
       string,
-      {
-        brandName: string;
-        colorName: string;
-        colorHex: string;
-        size: string;
-        designLabel: string;
-        workType: string;
-        placementLabel: string;
-        thumbSrc: string | null;
-        qty: number;
-      }
+      { brandName: string; colorName: string; colorHex: string; size: string; qty: number }
     >();
 
     for (const o of activeOrders) {
       totalRevenue += o.total;
       totalPaid += o.deposit;
       totalPending += o.balance;
-
       for (const it of o.items) {
         totalUnits += it.qty;
-        const resolved = resolveOrderItemDesign(o, it);
-        const itemDesign = resolved.hasPrint ? resolved.designLabel : 'Camisa Lisa';
-        const placementLabel = resolved.hasPrint
-          ? resolved.placement === 'back'
-            ? 'Espalda'
-            : resolved.placement === 'pocket'
-            ? 'Bolsillo'
-            : 'Frente'
-          : 'Lisa';
-        const thumbSrc = resolved.hasPrint
-          ? lookupPhotoSrc({
-              photoId: resolved.photoId,
-              photoUrl: resolved.photoUrl,
-              designId: resolved.designId,
-              designCode: resolved.designCode,
-              designName: resolved.designName,
-              orderPhotoId: resolved.orderPhotoId
-            })
-          : null;
-
-        const pKey = `${it.brandName}|${it.colorName}|${it.size}|${itemDesign}|${placementLabel}`;
-        const prev = pickingMap.get(pKey);
-        if (prev) {
-          prev.qty += it.qty;
-          if (!prev.thumbSrc && thumbSrc) prev.thumbSrc = thumbSrc;
-        } else {
-          pickingMap.set(pKey, {
+        const sKey = `${it.brandName}|${it.colorName}|${it.size}`;
+        const prev = shelfMap.get(sKey);
+        if (prev) prev.qty += it.qty;
+        else {
+          shelfMap.set(sKey, {
             brandName: it.brandName,
             colorName: it.colorName,
-            colorHex: it.colorHex,
+            colorHex: it.colorHex || '#111827',
             size: it.size,
-            designLabel: itemDesign,
-            workType: resolved.hasPrint ? o.workType : 'Camisa Lisa',
-            placementLabel,
-            thumbSrc,
             qty: it.qty
           });
         }
       }
     }
 
-    const pickingList = Array.from(pickingMap.values()).sort(
+    const shelfList = Array.from(shelfMap.values()).sort(
       (a, b) =>
         a.brandName.localeCompare(b.brandName) ||
         a.colorName.localeCompare(b.colorName) ||
@@ -728,10 +754,12 @@ export function printDailyOrdersReport(
     const ordersCardsHtml = activeOrders.map((o) => {
       const isPaid = o.balance <= 0;
       const isPendingStore = o.balance > 0 && o.deposit <= 0;
+      const groups = groupOrderItemsForWorkshop(o);
+      const useTwoCols = groups.length >= 2;
 
-      const itemsHtml = o.items
-        .map((it) => {
-          const resolved = resolveOrderItemDesign(o, it);
+      const itemsHtml = groups
+        .map((g) => {
+          const resolved = g.resolved;
           const itemImg = resolved.hasPrint
             ? lookupPhotoSrc({
                 photoId: resolved.photoId,
@@ -748,30 +776,42 @@ export function printDailyOrdersReport(
           const rawPlace = resolved.placement;
           const placeLabel = hasPrint
             ? rawPlace === 'back'
-              ? 'Espalda'
+              ? 'ESPALDA'
               : rawPlace === 'pocket'
-              ? 'Bolsillo'
-              : 'Frente'
-            : 'Sin diseño';
+              ? 'BOLSILLO'
+              : 'FRENTE'
+            : 'LISA (SIN DISEÑO)';
+          const placeClass = hasPrint
+            ? rawPlace === 'back'
+              ? 'pill-side pill-back'
+              : rawPlace === 'pocket'
+              ? 'pill-side pill-pocket'
+              : 'pill-side pill-front'
+            : 'pill-side pill-plain';
 
           const thumbHtml = itemImg
-            ? `<div class="thumb-frame" style="background:${safeHex(it.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
-            : `<div class="thumb-frame thumb-plain" style="background:${safeHex(it.colorHex || '#f1f5f9')}"><span>${hasPrint ? '🎨' : '👕'}</span></div>`;
+            ? `<div class="thumb-frame" style="background:${safeHex(g.colorHex || '#f1f5f9')}"><img src="${esc(itemImg)}" alt="${esc(itemDesignLabel)}" /></div>`
+            : `<div class="thumb-frame thumb-plain" style="background:${safeHex(g.colorHex || '#f1f5f9')}"><span>${hasPrint ? '🎨' : 'LISA'}</span></div>`;
+
+          const sizesHtml = g.sizes
+            .map((sz) => `<span class="badge-size">${esc(sz.size)} × ${sz.qty}</span>`)
+            .join('');
 
           return `
-            <div class="item-row">
+            <div class="item-tile">
               ${thumbHtml}
               <div class="item-meta">
                 <div class="item-top">
-                  <span class="badge-size">${esc(it.size)} × ${it.qty}</span>
-                  <span class="swatch" style="background:${safeHex(it.colorHex)}"></span>
-                  <strong>${esc(it.colorName)}</strong>
-                  <span class="muted">(${esc(it.brandName)})</span>
+                  <span class="swatch" style="background:${safeHex(g.colorHex)}"></span>
+                  <strong>${esc(g.colorName)}</strong>
+                  <span class="muted">· ${esc(g.brandName)}</span>
                 </div>
-                <div class="item-design">
-                  <strong>${esc(itemDesignLabel)}</strong>
-                  <span class="pill-side">${esc(placeLabel)}</span>
+                <div class="item-design">${esc(itemDesignLabel)}</div>
+                <div class="item-place-row">
+                  <span class="${placeClass}">${esc(placeLabel)}</span>
+                  <span class="muted bold">${g.totalQty} ${g.totalQty === 1 ? 'ud' : 'uds'}</span>
                 </div>
+                <div class="item-sizes">${sizesHtml}</div>
               </div>
             </div>
           `;
@@ -779,138 +819,150 @@ export function printDailyOrdersReport(
         .join('');
 
       const paymentBadge = isPaid
-        ? `<span class="badge badge-paid">✅ PAGADO 100%</span>`
+        ? `<span class="badge badge-paid">PAGADO 100% · ${esc(money(o.total))}</span>`
         : isPendingStore
-        ? `<span class="badge badge-pending-store">⏳ PAGO PENDIENTE EN TIENDA · ${esc(money(o.balance))}</span>`
-        : `<span class="badge badge-unpaid">⚠️ SALDO PENDIENTE · ${esc(money(o.balance))}</span>`;
-
-      const paymentSub = isPaid
-        ? `Total: <strong>${esc(money(o.total))}</strong> · ${esc(o.paymentMethod)}`
-        : isPendingStore
-        ? `Total por cobrar: <strong>${esc(money(o.total))}</strong> · ${esc(o.paymentMethod)}`
-        : `Total: <strong>${esc(money(o.total))}</strong> · Abonó: ${esc(money(o.deposit))} · ${esc(o.paymentMethod)}`;
+        ? `<span class="badge badge-pending-store">COBRAR EN TIENDA · ${esc(money(o.balance))}</span>`
+        : `<span class="badge badge-unpaid">SALDO · ${esc(money(o.balance))}</span>`;
 
       const addressText = o.shipTo.address?.trim()
         ? `📍 ${esc(o.shipTo.address.trim())}`
-        : '🏪 Entrega / Recoge en tienda';
+        : '🏪 Recoge en tienda';
+
+      const orderUnits = o.items.reduce((s, x) => s + x.qty, 0);
 
       return `
         <article class="order-card">
           <div class="order-head">
             <div class="order-head-left">
               <span class="folio">${esc(folioLabel(o.folio))}</span>
-              <span class="pill-status">${esc(STATUS_LABEL[o.status])}</span>
               <span class="pill-work">${esc(o.workType)}</span>
-              <span class="muted">${esc(fmtDateTime(o.createdAt))}</span>
+              <span class="pill-status">${esc(STATUS_LABEL[o.status])}</span>
+              <span class="muted bold">${orderUnits} ${orderUnits === 1 ? 'prenda' : 'prendas'}</span>
             </div>
-            <div class="order-head-right">
-              <div>${paymentBadge}</div>
-              <div class="pay-sub">${paymentSub}</div>
-            </div>
+            <div class="order-head-right">${paymentBadge}</div>
           </div>
 
-          <div class="order-grid">
-            <div class="order-client">
-              <div class="section-cap">Cliente y Entrega</div>
-              <div class="client-name">${esc(o.shipTo.name || 'Cliente Mostrador')}</div>
-              ${o.shipTo.phone ? `<div class="client-line">📞 ${esc(o.shipTo.phone)}</div>` : ''}
-              <div class="client-addr">${addressText}</div>
-              ${
-                o.carrier || o.trackingNumber
-                  ? `<div class="client-ship">🚚 ${esc(o.carrier || 'Envío')}${
-                      o.trackingNumber ? ` · Guía: <strong>${esc(o.trackingNumber)}</strong>` : ''
-                    }</div>`
-                  : ''
-              }
-              ${
-                o.notes
-                  ? `<div class="note-box">📝 ${esc(o.notes)}</div>`
-                  : ''
-              }
-            </div>
+          <div class="client-bar">
+            <strong>${esc(o.shipTo.name || 'Cliente Mostrador')}</strong>
+            ${o.shipTo.phone ? `<span>· 📞 ${esc(o.shipTo.phone)}</span>` : ''}
+            <span>· ${addressText}</span>
+            ${
+              o.carrier || o.trackingNumber
+                ? `<span class="ship-tag">· 🚚 ${esc(o.carrier || 'Envío')}${
+                    o.trackingNumber ? ` (${esc(o.trackingNumber)})` : ''
+                  }</span>`
+                : ''
+            }
+          </div>
 
-            <div class="order-items">
-              <div class="section-cap">Prendas y Diseños (${o.items.reduce((s, x) => s + x.qty, 0)} uds)</div>
-              ${itemsHtml}
-            </div>
+          ${o.notes ? `<div class="note-box">📝 <strong>Nota taller:</strong> ${esc(o.notes)}</div>` : ''}
+
+          <div class="items-grid ${useTwoCols ? 'items-grid-2' : 'items-grid-1'}">
+            ${itemsHtml}
           </div>
         </article>
       `;
     });
 
-    const pickingHtml =
-      pickingList.length > 0
+    const shelfHtml =
+      activeOrders.length > 1 && shelfList.length > 0
         ? `
-      <h2>📋 Hoja Rápida de Taller y Preparación (${totalUnits} prendas)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th class="center" style="width:60px;">Diseño</th>
-            <th class="center" style="width:60px;">Talla</th>
-            <th>Color de Camisa</th>
-            <th>Marca</th>
-            <th>Diseño / Ubicación</th>
-            <th class="right">Cantidad</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${pickingList
+      <section class="shelf-box">
+        <div class="shelf-title">📦 Sacar de Estante Primero (${totalUnits} camisas en ${activeOrders.length} pedidos)</div>
+        <div class="shelf-chips">
+          ${shelfList
             .map(
               (p) => `
-            <tr>
-              <td class="center">
-                ${
-                  p.thumbSrc
-                    ? `<div class="thumb-mini" style="background:${safeHex(p.colorHex || '#f1f5f9')}"><img src="${esc(p.thumbSrc)}" alt="${esc(p.designLabel)}" /></div>`
-                    : `<div class="thumb-mini thumb-plain" style="background:${safeHex(p.colorHex || '#f1f5f9')}">👕</div>`
-                }
-              </td>
-              <td class="center"><span class="badge-size">${esc(p.size)}</span></td>
-              <td>
-                <span class="swatch" style="background:${safeHex(p.colorHex)}"></span>
-                <span class="bold">${esc(p.colorName)}</span>
-              </td>
-              <td>${esc(p.brandName)}</td>
-              <td>
-                <div class="bold">${esc(p.designLabel)}</div>
-                <div style="font-size:10px;color:#475569;">${esc(p.placementLabel)} · ${esc(p.workType)}</div>
-              </td>
-              <td class="right bold" style="font-size:13px;">${p.qty} uds</td>
-            </tr>
+            <span class="shelf-chip">
+              <span class="swatch" style="background:${safeHex(p.colorHex)}"></span>
+              <strong>${p.qty}×</strong> ${esc(p.colorName)}
+              <span class="shelf-size">${esc(p.size)}</span>
+            </span>
           `
             )
             .join('')}
-        </tbody>
-      </table>
+        </div>
+      </section>
     `
         : '';
 
     const appleCardsCss = `
-      .order-card {
-        border: 1px solid #d1d5db;
-        border-radius: 14px;
+      @page { margin: 8mm; }
+      body { padding: 10px; font-size: 11px; }
+      .header { padding-bottom: 6px; margin-bottom: 8px; }
+      .header h1 { font-size: 16px; }
+      .kpi-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 8px;
+        padding: 6px 10px;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        background: #f8fafc;
+        font-size: 10.5px;
+      }
+      .kpi-strip span { color: #475569; }
+      .kpi-strip strong { color: #0f172a; }
+      .shelf-box {
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        background: #f8fafc;
+        padding: 7px 10px;
+        margin-bottom: 8px;
+      }
+      .shelf-title {
+        font-size: 10px;
+        font-weight: 900;
+        text-transform: uppercase;
+        color: #334155;
+        margin-bottom: 5px;
+      }
+      .shelf-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+      .shelf-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         background: #ffffff;
-        margin-bottom: 12px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 2px 6px;
+        font-size: 10px;
+        font-weight: 700;
+      }
+      .shelf-size {
+        background: #0f172a;
+        color: #ffffff;
+        border-radius: 4px;
+        padding: 0 5px;
+        font-size: 9.5px;
+        font-weight: 900;
+      }
+      .order-card {
+        border: 1.5px solid #cbd5e1;
+        border-radius: 12px;
+        background: #ffffff;
+        margin-bottom: 8px;
         overflow: hidden;
+        page-break-inside: avoid;
+        break-inside: avoid;
       }
       .order-head {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        gap: 10px;
-        background: #f5f5f7;
-        border-bottom: 1px solid #e5e7eb;
-        padding: 9px 14px;
+        gap: 8px;
+        background: #f1f5f9;
+        border-bottom: 1px solid #e2e8f0;
+        padding: 6px 10px;
       }
       .order-head-left {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
       }
-      .order-head-right {
-        text-align: right;
-      }
+      .order-head-right { text-align: right; }
       .folio {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 13px;
@@ -923,8 +975,8 @@ export function printDailyOrdersReport(
         border: 1px solid #cbd5e1;
         color: #1e293b;
         border-radius: 999px;
-        padding: 2px 8px;
-        font-size: 10px;
+        padding: 1px 7px;
+        font-size: 9.5px;
         font-weight: 800;
       }
       .pill-work {
@@ -932,100 +984,50 @@ export function printDailyOrdersReport(
         background: #0f172a;
         color: #ffffff;
         border-radius: 999px;
-        padding: 2px 8px;
-        font-size: 10px;
+        padding: 1px 7px;
+        font-size: 9.5px;
         font-weight: 700;
       }
-      .pay-sub {
-        font-size: 10px;
-        color: #475569;
-        margin-top: 2px;
-      }
-      .order-grid {
-        display: grid;
-        grid-template-columns: 34% 66%;
-        gap: 0;
-      }
-      .order-client {
-        padding: 11px 14px;
-        border-right: 1px solid #e5e7eb;
+      .client-bar {
+        padding: 5px 10px;
         background: #fafafa;
-      }
-      .order-items {
-        padding: 11px 14px;
-      }
-      .section-cap {
-        font-size: 9.5px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: #64748b;
-        margin-bottom: 6px;
-      }
-      .client-name {
-        font-size: 13px;
-        font-weight: 800;
-        color: #0f172a;
-      }
-      .client-line {
-        font-size: 11px;
-        color: #334155;
-        margin-top: 2px;
-      }
-      .client-addr {
-        font-size: 11px;
-        font-weight: 600;
-        color: #1e293b;
-        white-space: pre-line;
-        margin-top: 4px;
-      }
-      .client-ship {
+        border-bottom: 1px solid #f1f5f9;
         font-size: 10.5px;
-        color: #0369a1;
-        margin-top: 4px;
+        color: #334155;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
       }
+      .ship-tag { color: #0369a1; font-weight: 700; }
       .note-box {
-        margin-top: 7px;
+        margin: 6px 10px 0 10px;
         font-size: 10.5px;
         background: #fef3c7;
         border: 1px solid #fde68a;
         color: #92400e;
-        padding: 5px 8px;
-        border-radius: 8px;
+        padding: 4px 8px;
+        border-radius: 7px;
       }
-      .item-row {
+      .items-grid {
+        display: grid;
+        gap: 7px;
+        padding: 8px 10px;
+      }
+      .items-grid-1 { grid-template-columns: 1fr; }
+      .items-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .item-tile {
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 6px 0;
-        border-bottom: 1px solid #f1f5f9;
-      }
-      .item-row:last-child {
-        border-bottom: none;
-        padding-bottom: 0;
+        gap: 9px;
+        padding: 6px;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        background: #ffffff;
       }
       .thumb-frame {
-        width: 112px;
-        height: 112px;
+        width: 84px;
+        height: 84px;
         flex-shrink: 0;
-        border-radius: 14px;
-        border: 1px solid rgba(15, 23, 42, 0.16);
-        padding: 6px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        overflow: hidden;
-      }
-      .thumb-frame img, .thumb-mini img {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-        display: block;
-      }
-      .thumb-mini {
-        width: 68px;
-        height: 68px;
-        margin: 0 auto;
         border-radius: 10px;
         border: 1px solid rgba(15, 23, 42, 0.16);
         padding: 4px;
@@ -1034,83 +1036,97 @@ export function printDailyOrdersReport(
         justify-content: center;
         overflow: hidden;
       }
+      .thumb-frame img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
       .thumb-plain {
-        font-size: 18px;
+        font-size: 10px;
+        font-weight: 900;
+        color: #94a3b8;
       }
-      .item-meta {
-        flex: 1;
-        min-width: 0;
-      }
+      .item-meta { flex: 1; min-width: 0; }
       .item-top {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 5px;
+        gap: 4px;
+        font-size: 11px;
       }
       .item-design {
-        margin-top: 3px;
+        margin-top: 2px;
+        font-size: 11.5px;
+        font-weight: 800;
+        color: #0f172a;
+        line-height: 1.2;
+      }
+      .item-place-row {
+        margin-top: 4px;
         display: flex;
         align-items: center;
-        flex-wrap: wrap;
         gap: 6px;
-        font-size: 11px;
-        color: #1e293b;
       }
       .pill-side {
         display: inline-block;
-        background: #f1f5f9;
-        border: 1px solid #cbd5e1;
-        border-radius: 999px;
-        padding: 1px 7px;
+        border-radius: 6px;
+        padding: 2px 7px;
         font-size: 9.5px;
-        font-weight: 700;
-        color: #334155;
+        font-weight: 900;
+        letter-spacing: 0.02em;
       }
-      .muted {
-        color: #64748b;
-        font-size: 10.5px;
+      .pill-back { background: #1d4ed8; color: #ffffff; }
+      .pill-front { background: #b45309; color: #ffffff; }
+      .pill-pocket { background: #0f766e; color: #ffffff; }
+      .pill-plain { background: #e2e8f0; color: #475569; }
+      .item-sizes {
+        margin-top: 5px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
       }
+      .badge-size {
+        background: #0f172a;
+        color: #ffffff;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-weight: 900;
+        font-size: 11px;
+      }
+      .muted { color: #64748b; font-size: 10px; }
     `;
 
     const bodyHtml = `
       <div class="header">
         <div>
           <h1>${esc(settings.storeName || 'Creativos Gift Shop')} · ${esc(periodLabel)}</h1>
-          <div class="sub">Guía Visual de Taller y Pedidos · Imagen de diseño, color, talla, entrega y pago</div>
+          <div class="sub">Guía Visual de Taller · Imagen del diseño, color, ubicación y tallas</div>
         </div>
         <div class="right">
-          <div class="bold">Impreso el</div>
-          <div class="sub">${esc(fmtDateTime(Date.now()))}</div>
+          <div class="bold">${esc(fmtDateTime(Date.now()))}</div>
+          <div class="sub">${activeOrders.length} pedido(s) · ${totalUnits} prenda(s)</div>
         </div>
       </div>
 
-      <div class="kpi-grid">
-        <div class="kpi">
-          <div class="lbl">Pedidos Activos</div>
-          <div class="val">${activeOrders.length} pedidos (${totalUnits} camisas)</div>
-        </div>
-        <div class="kpi">
-          <div class="lbl">Total Vendido</div>
-          <div class="val">${esc(money(totalRevenue))}</div>
-        </div>
-        <div class="kpi">
-          <div class="lbl">Ya Pagado / Cobrado</div>
-          <div class="val" style="color:#15803d;">${esc(money(totalPaid))}</div>
-        </div>
-        <div class="kpi">
-          <div class="lbl">Pendiente por Cobrar</div>
-          <div class="val" style="color:#dc2626;">${esc(money(totalPending))}</div>
-        </div>
-      </div>
+      ${
+        activeOrders.length > 1
+          ? `<div class="kpi-strip">
+              <span>Pedidos: <strong>${activeOrders.length}</strong> (${totalUnits} uds)</span>
+              <span>· Total: <strong>${esc(money(totalRevenue))}</strong></span>
+              <span>· Cobrado: <strong style="color:#15803d;">${esc(money(totalPaid))}</strong></span>
+              <span>· Pendiente: <strong style="color:#dc2626;">${esc(money(totalPending))}</strong></span>
+            </div>`
+          : ''
+      }
 
-      <h2>📦 Detalle Visual de Pedidos (${activeOrders.length})</h2>
+      ${shelfHtml}
+
       ${
         ordersCardsHtml.length > 0
           ? ordersCardsHtml.join('')
           : `<div style="border:1px dashed #cbd5e1;border-radius:12px;padding:18px;text-align:center;color:#64748b;">No hay pedidos para mostrar en esta selección</div>`
       }
-
-      ${pickingHtml}
     `;
 
     return buildPrintHtml(`${periodLabel} - ${settings.storeName}`, bodyHtml, appleCardsCss, false);
